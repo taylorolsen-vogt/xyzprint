@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>xyzprint</title>
+<style>
+  :root { --blue:#1f6fd1; --blue2:#e8f0fb; --line:#dde1e7; --ink:#1d2330; --mute:#6b7380; --bg:#f4f5f7; --red:#d64541; --green:#2e9e5b; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--ink); font:13px -apple-system, system-ui, sans-serif; overflow:hidden; }
+  header { height:52px; display:flex; align-items:center; gap:14px; padding:0 16px; background:#fff; border-bottom:1px solid var(--line); }
+  header .logo { font-weight:700; font-size:16px; letter-spacing:.2px; }
+  header .logo b { color:var(--blue); }
+  .tabs { display:flex; background:var(--bg); border-radius:8px; padding:3px; margin-left:18px; }
+  .tabs button { border:0; background:transparent; padding:6px 16px; border-radius:6px; font:inherit; color:var(--mute); cursor:pointer; }
+  .tabs button.on { background:#fff; color:var(--ink); box-shadow:0 1px 2px rgba(0,0,0,.08); }
+  header .sp { flex:1; }
+  .btn { border:1px solid var(--line); background:#fff; color:var(--ink); border-radius:7px; padding:7px 14px; font:inherit; cursor:pointer; }
+  .btn:hover { border-color:#c3c9d2; }
+  .btn.primary { background:var(--blue); border-color:var(--blue); color:#fff; font-weight:600; padding:8px 22px; }
+  .btn:disabled { opacity:.45; cursor:default; }
+  main { position:absolute; top:52px; bottom:0; left:0; right:0; display:grid; grid-template-columns:270px 1fr 290px; }
+  aside { background:#fff; overflow:auto; }
+  aside.left { border-right:1px solid var(--line); }
+  aside.right { border-left:1px solid var(--line); }
+  section { padding:14px 16px; border-bottom:1px solid var(--line); }
+  h3 { margin:0 0 10px; font-size:11px; letter-spacing:.6px; text-transform:uppercase; color:var(--mute); font-weight:600; }
+  .files div { padding:6px 8px; border-radius:6px; cursor:pointer; display:flex; justify-content:space-between; gap:8px; }
+  .files div:hover { background:var(--bg); }
+  .files div.on { background:var(--blue2); color:var(--blue); font-weight:600; }
+  .files span.k { color:var(--mute); font-weight:400; }
+  .drop { border:1.5px dashed #c8ced8; border-radius:8px; padding:12px; text-align:center; color:var(--mute); margin-top:10px; }
+  label.row { display:flex; justify-content:space-between; align-items:center; margin:6px 0; }
+  input[type=number] { width:64px; padding:3px 6px; border:1px solid var(--line); border-radius:5px; font:inherit; }
+  #view { position:relative; min-width:0; overflow:hidden; }
+  #view canvas { display:block; position:absolute; inset:0; width:100% !important; height:100% !important; }
+  .tools { position:absolute; left:12px; top:12px; display:flex; flex-direction:column; gap:6px; }
+  .tools .grp { background:#fff; border:1px solid var(--line); border-radius:9px; padding:6px; display:flex; flex-direction:column; gap:4px; box-shadow:0 2px 8px rgba(0,0,0,.05); }
+  .tools .grp .t { font-size:10px; color:var(--mute); text-transform:uppercase; letter-spacing:.5px; padding:0 4px 2px; }
+  .tools button { border:0; background:transparent; padding:6px 8px; border-radius:6px; font:inherit; cursor:pointer; text-align:left; }
+  .tools button:hover { background:var(--blue2); color:var(--blue); }
+  .info { position:absolute; left:12px; bottom:12px; background:rgba(255,255,255,.95); border:1px solid var(--line); border-radius:9px; padding:10px 12px; min-width:220px; box-shadow:0 2px 8px rgba(0,0,0,.05); }
+  .info .big { font-size:15px; font-weight:600; }
+  .ok { color:var(--green); } .bad { color:var(--red); }
+  .layers { position:absolute; right:14px; top:60px; bottom:60px; display:none; flex-direction:column; align-items:center; gap:6px; }
+  .layers input { writing-mode:vertical-lr; direction:rtl; height:100%; }
+  .legend { position:absolute; right:12px; bottom:12px; background:rgba(255,255,255,.95); border:1px solid var(--line); border-radius:9px; padding:8px 10px; display:none; }
+  .legend i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:6px; vertical-align:-1px; }
+  .state { font-size:17px; font-weight:600; }
+  .muted { color:var(--mute); }
+  .bar { height:7px; background:var(--bg); border-radius:4px; overflow:hidden; margin:8px 0; }
+  .bar > div { height:100%; width:0; background:var(--blue); transition:width .3s; }
+  .ctl { display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-top:10px; }
+  .ctl .btn { padding:6px 8px; }
+  pre { background:var(--bg); padding:8px; border-radius:6px; max-height:220px; overflow:auto; font:11px ui-monospace, Menlo, monospace; margin:0; white-space:pre-wrap; }
+  .msg { position:absolute; inset:0; display:none; align-items:center; justify-content:center; color:var(--mute); font-size:14px; pointer-events:none; }
+</style>
+<script type="importmap">
+  { "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.min.js",
+                 "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/" } }
+</script>
+</head>
+<body>
+<header>
+  <div class="logo">xyz<b>print</b></div>
+  <div class="tabs"><button id="tabModel" class="on">Model</button><button id="tabPreview">Preview</button></div>
+  <div class="sp"></div>
+  <span id="est" class="muted"></span>
+  <button class="btn" id="slice">Slice</button>
+  <button class="btn primary" id="print">Print</button>
+</header>
+<main>
+  <aside class="left">
+    <section>
+      <h3>Models</h3>
+      <div class="files" id="files"></div>
+      <div class="drop" id="drop">Drop an .stl here or <a href="#" id="open">open a file…</a><input type="file" id="fileIn" accept=".stl,.gcode,.3w" hidden></div>
+    </section>
+    <section>
+      <h3>Print settings</h3>
+      <label class="row">Brim (mm) <input type="number" id="brim" min="0" max="20" value="0"></label>
+      <label class="row">Supports (floor only) <input type="checkbox" id="supports"></label>
+      <div class="muted" style="margin-top:8px">PLA · 0.2 mm layers · 6 walls · 20% infill · nozzle 200 °C</div>
+    </section>
+    <section>
+      <h3>Folder</h3>
+      <div class="muted" id="folder"></div>
+      <div class="muted" id="slicerInfo" style="margin-top:6px"></div>
+    </section>
+  </aside>
+  <div id="view">
+    <div class="tools" id="tools">
+      <div class="grp"><div class="t">Rotate 90°</div>
+        <button data-r="0">↻ X</button><button data-r="1">↻ Y</button><button data-r="2">↻ Z</button></div>
+      <div class="grp"><div class="t">Scale</div>
+        <div style="display:flex;align-items:center;gap:4px;padding:2px 4px"><input type="number" id="scale" min="10" max="400" value="100" style="width:56px"> %</div>
+        <button id="reset">Reset</button></div>
+      <div class="grp"><div class="t">View</div>
+        <button data-v="iso">3D</button><button data-v="top">Top</button><button data-v="front">Front</button></div>
+    </div>
+    <div class="info" id="info"><div class="muted">Pick a model on the left.</div></div>
+    <div class="layers" id="layers"><span class="muted" id="layerTop"></span><input type="range" id="layer" min="0" max="0" value="0"><span class="muted">1</span></div>
+    <div class="legend" id="legend"></div>
+    <div class="msg" id="msg"></div>
+  </div>
+  <aside class="right">
+    <section>
+      <h3>Printer</h3>
+      <div class="state" id="state">…</div>
+      <div class="muted" id="detail"></div>
+      <div class="bar"><div id="printPct"></div></div>
+      <div class="ctl">
+        <button class="btn" data-a="pause">Pause</button><button class="btn" data-a="resume">Resume</button>
+        <button class="btn" data-a="cancel">Cancel print</button><button class="btn" data-a="cleared">Bed cleared</button>
+        <button class="btn" data-a="home">Home</button><button class="btn" data-a="load">Load filament</button>
+        <button class="btn" data-a="unload">Unload filament</button>
+      </div>
+      <div id="feed" style="display:none;margin-top:10px;padding:10px;border-radius:8px;background:var(--blue2)">
+        <div id="feedText" style="margin-bottom:8px"></div>
+        <button class="btn primary" id="feedDone" style="width:100%"></button>
+      </div>
+    </section>
+    <section>
+      <h3>Job</h3>
+      <div id="job">none</div>
+      <div class="bar"><div id="jobPct"></div></div>
+      <pre id="log"></pre>
+    </section>
+  </aside>
+</main>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { STLLoader } from 'three/addons/loaders/STLLoader.js';
+
+const BED = [150, 150, 150];
+const $ = id => document.getElementById(id);
+const api = async (u, o) => { const r = await fetch(u, o); return r.headers.get('content-type')?.includes('json') ? r.json() : r; };
+
+// ── scene: the printer's build volume, Z up, like XYZware ──
+const view = $('view');
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(devicePixelRatio);
+view.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xeef0f3);
+const camera = new THREE.PerspectiveCamera(35, 1, 1, 5000);
+camera.up.set(0, 0, 1);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(75, 75, 40);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x8890a0, 1.6));
+const sun = new THREE.DirectionalLight(0xffffff, 1.4); sun.position.set(220, -160, 320); scene.add(sun);
+const plate = new THREE.Mesh(new THREE.BoxGeometry(BED[0], BED[1], 3), new THREE.MeshStandardMaterial({ color: 0xfafbfc, roughness: .9 }));
+plate.position.set(75, 75, -1.5); scene.add(plate);
+const grid = new THREE.GridHelper(150, 15, 0xb8c2d2, 0xd8dee8); grid.rotation.x = Math.PI / 2; grid.position.set(75, 75, 0.05); scene.add(grid);
+const vol = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(...BED)), new THREE.LineBasicMaterial({ color: 0x1f6fd1, transparent: true, opacity: .45 }));
+vol.position.set(75, 75, 75); scene.add(vol);
+// "front" marker on the plate edge. The printer's front is the slicer's back (y = 150): the 12/8 test F came out
+// rotated 180° from the slicer's view (not mirrored), so the view looks from that side to match the real printer.
+const fc = document.createElement('canvas'); fc.width = 256; fc.height = 64; const fx = fc.getContext('2d');
+fx.fillStyle = '#9aa6b8'; fx.font = '600 40px -apple-system, sans-serif'; fx.textAlign = 'center'; fx.fillText('FRONT', 128, 46);
+const front = new THREE.Mesh(new THREE.PlaneGeometry(40, 10), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(fc), transparent: true }));
+front.position.set(75, 158, 0.1); front.rotation.z = Math.PI; scene.add(front);
+
+const modelMat = new THREE.MeshStandardMaterial({ color: 0x8fb4e3, roughness: .55, metalness: .05 });
+const badMat = new THREE.MeshStandardMaterial({ color: 0xe08a86, roughness: .55 });
+let original = null, model = null, preview = null, current = null, rot = [0, 0, 0], fitsNow = true;
+
+function setView(v) {
+  // seen from the printer's front (+y): top view has the front at the bottom of the screen
+  const t = { iso: [-105, 325, 210], top: [75, 75.1, 420], front: [75, 430, 70] }[v];
+  camera.position.set(...t); controls.target.set(75, 75, v === 'top' ? 0 : 40); controls.update();
+}
+function resize() { const w = view.clientWidth, h = view.clientHeight; renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix(); }
+new ResizeObserver(resize).observe(view); resize(); setView('iso');
+renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+
+// ── the model on the plate: rotate (X, then Y, then Z), scale, centre, set on the plate ──
+function transform() { return { rot: rot.map(r => r % 360), scale: (+$('scale').value || 100) / 100 }; }
+function place() {
+  if (!original) return;
+  const g = original.clone(), t = transform();
+  g.rotateX(THREE.MathUtils.degToRad(t.rot[0])); g.rotateY(THREE.MathUtils.degToRad(t.rot[1])); g.rotateZ(THREE.MathUtils.degToRad(t.rot[2]));
+  g.scale(t.scale, t.scale, t.scale);
+  g.computeBoundingBox();
+  const b = g.boundingBox, c = b.getCenter(new THREE.Vector3());
+  g.translate(75 - c.x, 75 - c.y, -b.min.z); g.computeVertexNormals();
+  const size = b.getSize(new THREE.Vector3());
+  const fits = size.x <= BED[0] && size.y <= BED[1] && size.z <= BED[2];
+  fitsNow = fits;
+  if (model) { scene.remove(model); model.geometry.dispose(); }
+  model = new THREE.Mesh(g, fits ? modelMat : badMat); model.visible = mode === 'model'; scene.add(model);
+  $('info').innerHTML = `<div class="big">${current.name}</div>
+    <div>${size.x.toFixed(1)} × ${size.y.toFixed(1)} × ${size.z.toFixed(1)} mm</div>
+    <div class="${fits ? 'ok' : 'bad'}">${fits ? '✓ fits the 150 mm build volume' : '✗ too big for the 150 mm build volume'}</div>
+    ${t.rot.some(Boolean) || t.scale !== 1 ? `<div class="muted">rotated ${t.rot.join('/')}°, ${Math.round(t.scale * 100)}%</div>` : ''}`;
+  clearPreview(); $('est').textContent = '';
+}
+async function pick(f) {
+  current = f; fitsNow = true; rot = [0, 0, 0]; $('scale').value = 100; $('brim').value = f.brim; $('supports').checked = f.supports;
+  document.querySelectorAll('.files div').forEach(d => d.classList.toggle('on', d.dataset.path === f.path));
+  original = null; if (model) { scene.remove(model); model = null; }
+  clearPreview(); $('est').textContent = '';
+  if (!f.path.toLowerCase().endsWith('.stl')) {
+    $('info').innerHTML = `<div class="big">${f.name}</div><div class="muted">${f.path.endsWith('.3w') ? 'Ready-made .3w file: prints as is.' : 'G-code: Slice shows its toolpaths.'}</div>`;
+    return;
+  }
+  const buf = await (await fetch('/api/model?path=' + encodeURIComponent(f.path))).arrayBuffer();
+  original = new STLLoader().parse(buf);
+  setMode('model'); place();
+}
+document.querySelectorAll('[data-r]').forEach(b => b.onclick = () => { rot[+b.dataset.r] += 90; place(); });
+document.querySelectorAll('[data-v]').forEach(b => b.onclick = () => setView(b.dataset.v));
+$('scale').onchange = place;
+$('reset').onclick = () => { rot = [0, 0, 0]; $('scale').value = 100; place(); };
+['brim', 'supports'].forEach(id => $(id).onchange = () => { clearPreview(); $('est').textContent = ''; });
+
+// ── slice preview: the toolpaths layer by layer, coloured by type ──
+const TYPES = { 'External perimeter': 0xf28c28, 'Perimeter': 0xf5c242, 'Overhang perimeter': 0x2e6ed6, 'Internal infill': 0xc0392b,
+  'Solid infill': 0x8e44ad, 'Top solid infill': 0xe74c3c, 'Bridge infill': 0x5dade2, 'Gap fill': 0xecf0f1, 'Skirt/Brim': 0x16a085,
+  'Skirt': 0x16a085, 'Brim': 0x16a085, 'Support material': 0x27ae60, 'Support material interface': 0x1e8449, 'Other': 0x95a5a6 };
+let layerStarts = [], layerZ = [];
+function clearPreview() { if (preview) { scene.remove(preview); preview.geometry.dispose(); preview = null; } $('layers').style.display = 'none'; $('legend').style.display = 'none'; }
+function buildPreview(text) {
+  clearPreview();
+  const pos = [], col = [], seen = new Set();
+  let x = 0, y = 0, z = 0, e = 0, relE = false, type = 'Other', lastZ = -1, c = new THREE.Color(TYPES.Other);
+  layerStarts = []; layerZ = [];
+  for (const raw of text.split('\n')) {
+    if (raw[0] === ';') { if (raw.startsWith(';TYPE:')) { type = raw.slice(6).trim(); c = new THREE.Color(TYPES[type] ?? TYPES.Other); } continue; }
+    const line = raw.split(';')[0].trim(); if (!line) continue;
+    const cmd = line.split(' ')[0];
+    if (cmd === 'M83') { relE = true; continue; } if (cmd === 'M82') { relE = false; continue; }
+    if (cmd === 'G92') { const m = /E(-?[\d.]+)/.exec(line); if (m) e = +m[1]; continue; }
+    if (cmd !== 'G1' && cmd !== 'G0') continue;
+    let nx = x, ny = y, nz = z, ne = e, ext = false;
+    for (const p of line.split(' ').slice(1)) {
+      const v = +p.slice(1);
+      if (p[0] === 'X') nx = v; else if (p[0] === 'Y') ny = v; else if (p[0] === 'Z') nz = v;
+      else if (p[0] === 'E') { ne = relE ? e + v : v; ext = (relE ? v : v - e) > 1e-5; }
+    }
+    if (ext && (nx !== x || ny !== y)) {
+      if (nz !== lastZ) { layerStarts.push(pos.length / 3); layerZ.push(nz); lastZ = nz; }
+      pos.push(x, y, nz, nx, ny, nz); col.push(c.r, c.g, c.b, c.r, c.g, c.b); seen.add(type);
+    }
+    x = nx; y = ny; z = nz; e = ne;
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  preview = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ vertexColors: true }));
+  scene.add(preview);
+  const n = layerStarts.length; $('layer').max = n; $('layer').value = n; $('layerTop').textContent = n;
+  $('legend').innerHTML = [...seen].map(t => `<div><i style="background:#${new THREE.Color(TYPES[t] ?? TYPES.Other).getHexString()}"></i>${t}</div>`).join('');
+  showLayer(n); setMode('preview');
+}
+function showLayer(k) {
+  if (!preview) return;
+  const end = k >= layerStarts.length ? preview.geometry.attributes.position.count : layerStarts[k];
+  preview.geometry.setDrawRange(0, end);
+  $('layerTop').textContent = k + (layerZ[k - 1] != null ? ` · ${layerZ[k - 1].toFixed(2)} mm` : '');
+}
+$('layer').oninput = e => showLayer(+e.target.value);
+
+let mode = 'model';
+function setMode(m) {
+  mode = m; $('tabModel').classList.toggle('on', m === 'model'); $('tabPreview').classList.toggle('on', m === 'preview');
+  if (model) model.visible = m === 'model';
+  if (preview) preview.visible = m === 'preview';
+  $('tools').style.display = m === 'model' ? 'flex' : 'none';
+  $('layers').style.display = m === 'preview' && preview ? 'flex' : 'none';
+  $('legend').style.display = m === 'preview' && preview ? 'block' : 'none';
+  $('msg').style.display = m === 'preview' && !preview ? 'flex' : 'none';
+  $('msg').textContent = 'Press Slice to see the toolpaths, print time and filament.';
+}
+$('tabModel').onclick = () => setMode('model');
+$('tabPreview').onclick = () => setMode('preview');
+
+// ── files: the print folder, plus anything opened or dropped (saved to ~/xyzprint/imports) ──
+async function loadFiles(selectPath) {
+  const d = await api('/api/files');
+  $('folder').textContent = d.folder;
+  $('slicerInfo').textContent = d.slicer ? 'Slicer: PrusaSlicer' : 'PrusaSlicer is not installed: STL files can be viewed but not sliced.';
+  $('files').innerHTML = d.files.map(f => `<div data-path="${f.path}"><span>${f.name}</span><span class="k">${f.size_kb} KB</span></div>`).join('');
+  document.querySelectorAll('.files div').forEach((el, i) => el.onclick = () => pick(d.files[i]));
+  const s = d.files.find(f => f.path === selectPath) || (!current && d.files[0]);
+  if (s) pick(s);
+}
+async function importFile(file) {
+  const r = await api('/api/import?name=' + encodeURIComponent(file.name), { method: 'POST', body: await file.arrayBuffer() });
+  if (r.error) return alert(r.error);
+  loadFiles(r.path);
+}
+$('open').onclick = e => { e.preventDefault(); $('fileIn').click(); };
+$('fileIn').onchange = e => e.target.files[0] && importFile(e.target.files[0]);
+for (const el of [document.body]) {
+  el.addEventListener('dragover', e => { e.preventDefault(); $('drop').style.borderColor = '#1f6fd1'; });
+  el.addEventListener('dragleave', () => { $('drop').style.borderColor = ''; });
+  el.addEventListener('drop', e => { e.preventDefault(); $('drop').style.borderColor = ''; const f = e.dataTransfer.files[0]; if (f) importFile(f); });
+}
+
+// ── slice / print ──
+const job = () => ({ path: current.path, transform: transform(), brim: +$('brim').value, supports: $('supports').checked });
+let waitingSlice = false;
+$('slice').onclick = async () => {
+  if (!current) return;
+  if (!fitsNow) return alert('Too big for the 150 mm build volume. Rotate or scale it down first.');
+  const r = await api('/api/slice', { method: 'POST', body: JSON.stringify(job()) });
+  if (r.error) return alert(r.error);
+  waitingSlice = true; $('msg').textContent = 'Slicing…'; tick();
+};
+$('print').onclick = async () => {
+  if (!current) return;
+  if (!fitsNow) return alert('Too big for the 150 mm build volume. Rotate or scale it down first.');
+  if (!confirm(`Print ${current.name}?\n\nMake sure the bed is clear and filament is loaded.`)) return;
+  const r = await api('/api/print', { method: 'POST', body: JSON.stringify(job()) });
+  if (r.error) alert(r.error); tick();
+};
+document.querySelectorAll('[data-a]').forEach(b => b.onclick = async () => {
+  if (b.dataset.a === 'cancel' && !confirm('Cancel the print?')) return;
+  const r = await api('/api/action', { method: 'POST', body: JSON.stringify({ cmd: b.dataset.a }) });
+  if (r.error) alert(r.error); tick();
+});
+
+// ── status ──
+async function tick() {
+  const d = await api('/api/status'), s = d.printer, J = d.job;
+  if (s && !s.error_msg) {
+    $('state').textContent = s.state || '?';
+    $('detail').innerHTML = [s.name, s.nozzle_c != null ? `nozzle ${s.nozzle_c} °C${s.nozzle_target_c ? ' → ' + s.nozzle_target_c : ''}` : '',
+      s.filament_left_m != null ? `filament ${s.filament_left_m} m left` : '', s.firmware ? 'firmware ' + s.firmware : ''].filter(Boolean).join('<br>');
+    const printing = s.state_code && s.state_code !== 9511 && s.progress_pct != null;
+    $('printPct').style.width = (printing ? s.progress_pct : 0) + '%';
+    if (printing) $('detail').innerHTML += `<br>${s.progress_pct}% · ${s.remaining_min} min left`;
+  } else {
+    $('state').textContent = s ? 'printer not answering' : 'not connected';
+    $('detail').textContent = s ? s.error_msg : (d.ports.length ? d.ports.join(', ') : 'Plug the printer in by USB and switch it on.');
+    $('printPct').style.width = '0';
+  }
+  // filament load/unload: the printer feeds until told to stop (it has no button for this)
+  const loading = s && [9513, 9530].includes(s.state_code), unloading = s && [9514, 9531].includes(s.state_code);
+  $('feed').style.display = loading || unloading ? 'block' : 'none';
+  if (loading) {
+    const hot = s.nozzle_target_c && s.nozzle_c >= s.nozzle_target_c - 5;
+    $('feedText').textContent = hot ? 'Feeding filament. Watch the nozzle: when plastic comes out in a clean, even strand, press Done.'
+                                    : `Heating the nozzle (${s.nozzle_c} → ${s.nozzle_target_c} °C). Feeding starts when it is hot.`;
+    $('feedDone').textContent = 'Done: filament is coming out'; $('feedDone').dataset.cmd = 'load_done';
+  } else if (unloading) {
+    $('feedText').textContent = 'Unloading: when the filament is free of the extruder, press Done and pull it out.';
+    $('feedDone').textContent = 'Done: filament is out'; $('feedDone').dataset.cmd = 'unload_done';
+  }
+  $('job').innerHTML = J.file ? `<b>${J.file}</b><br>${J.error ? '<span class="bad">' + J.error + '</span>' : J.step}` : 'none';
+  $('jobPct').style.width = (J.step === 'uploading' ? J.pct : 0) + '%';
+  $('log').textContent = J.log.slice(-60).join('\n'); $('log').scrollTop = 1e9;
+  $('slice').disabled = $('print').disabled = J.active;
+  if (J.estimate && J.estimate.time) $('est').textContent = `${J.estimate.time} · ${J.estimate.filament_m ?? '?'} m · ${J.estimate.filament_g ?? '?'} g · ${J.estimate.layers ?? '?'} layers`;
+  if (waitingSlice && !J.active) {
+    waitingSlice = false;
+    if (!J.error) buildPreview(await (await fetch('/api/gcode')).text()); else $('msg').textContent = 'Slicing failed: ' + J.error;
+  }
+}
+$('feedDone').onclick = async () => { const r = await api('/api/action', { method: 'POST', body: JSON.stringify({ cmd: $('feedDone').dataset.cmd }) }); if (r.error) alert(r.error); tick(); };
+loadFiles(); tick(); setInterval(tick, 2500); setMode('model');
+</script>
+</body>
+</html>
