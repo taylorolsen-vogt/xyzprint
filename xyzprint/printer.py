@@ -82,6 +82,9 @@ def error_advice(field):
             tips.append(tip)
     return " ".join(tips) or OFF_ON
 
+# states the printer passes through on its own after a job; a new upload has to wait for them to end
+WINDING_DOWN = (9506, 9507, 9508, 9602)
+
 
 def find_ports():
     """USB serial ports that could be the printer (macOS names them /dev/cu.usbmodem*)."""
@@ -233,6 +236,12 @@ class Printer:
     def upload_and_print(self, data, progress=None):
         """Send a .3w file (bytes) and start printing it."""
         st = self.query()
+        # still winding down the last job (cancelling takes a few minutes): wait for it instead of refusing
+        end = time.time() + 600
+        while st.get("state_code") in WINDING_DOWN and time.time() < end:
+            self.log("waiting for the printer to finish %s" % st.get("state"))
+            time.sleep(5)
+            st = self.query()
         if st.get("state_code") in (9509, 9510):
             # the last job is over and the printer waits to be told the bed was cleared; the user confirmed it is
             self.log("telling the printer the bed is clear")
