@@ -30,3 +30,12 @@ ending with `$`. Idle is state 9511.
 ## Still to check
 - Real print time versus PrusaSlicer's estimate (the profile has no machine acceleration limits set).
 - Z offset adjustment (`XYZv3/config=zoffset:get` / `set[n]`) is not in the app yet.
+
+## Errors
+- The status line `e:` carries error numbers like `1073742344` (= `0x40000208`); the low 16 bits name the error
+  (table in `printer.py`, from miniMover's notes). `e:0` means none.
+- 12/10, part 4 of a run of small prints: the print **froze at 74%** with `e:1073742344` = cartridge chip write
+  error (XYZ code 0007). The printer kept reporting state 9505 "printing" with the nozzle held at 200 °C, but progress
+  stopped and the time left kept growing. `print[pause]` answered `ok` without changing the state; `print[resume]`
+  answered `E0` (refused). The printer writes the filament left to the cartridge chip as it prints; when that write
+  fails it stops. The cartridge read 17.1 m left at the time.

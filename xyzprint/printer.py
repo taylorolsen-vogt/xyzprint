@@ -27,6 +27,43 @@ STATES = {
 }
 
 
+# The status line "e:" holds error numbers like 1073742344 (0x40000208); the low 16 bits name the error.
+# Meanings from miniMover's notes; the 4-digit number in brackets is the code XYZ's manuals use.
+ERRORS = {
+    0x0101: "nozzle can't reach its temperature (0011)",
+    0x0103: "nozzle temperature out of control (0014)",
+    0x0105: "internal storage error (0040)",
+    0x0108: "X axis can't move or its endstop is bad (0030)",
+    0x0109: "Y axis can't move or its endstop is bad (0031)",
+    0x010A: "Z axis can't move or its endstop is bad (0032)",
+    0x010B: "memory error (0050)",
+    0x010D: "internal communication error: switch the printer off and on (0051)",
+    0x010E: "extruder storage error (0052)",
+    0x0201: "connection error between computer and printer (0201)",
+    0x0203: "filament jam",
+    0x0205: "wrong filament",
+    0x0206: "no cartridge installed (0028)",
+    0x0207: "cartridge empty (0029)",
+    0x0208: "cartridge chip can't be written: reseat the cartridge (0007)",
+    0x0209: "cartridge chip can't be read: reseat the cartridge (0008)",
+    0x0403: "filament low",
+    0x0404: "filament low or out",
+    0x0405: "filament out",
+}
+
+
+def describe_errors(field):
+    """'1073742344' or '1073742342,1073742345' -> list of plain-language errors ([] when none)."""
+    out = []
+    for part in str(field).split(","):
+        part = part.strip()
+        if not part.isdigit() or int(part) == 0:
+            continue
+        low = int(part) & 0xFFFF
+        out.append(ERRORS.get(low, "printer error 0x%04X" % low))
+    return out
+
+
 def find_ports():
     """USB serial ports that could be the printer (macOS names them /dev/cu.usbmodem*)."""
     return sorted(glob.glob("/dev/cu.usbmodem*") + glob.glob("/dev/cu.usbserial*"))
@@ -109,7 +146,7 @@ class Printer:
                 self._drain(0.02)
                 return True
             if line.startswith("E"):
-                raise PrinterError("printer error " + line)
+                raise PrinterError("the printer refused the command (" + line + ")")
             if line in ("", "$"):
                 continue
             self.log("printer: " + line)
@@ -161,6 +198,7 @@ class Printer:
                 s["filament_left_m"] = round(int(p[1]) / 1000.0, 1) if int(p[1]) >= 0 else None
         if "e" in raw:
             s["error"] = raw["e"]
+            s["errors"] = describe_errors(raw["e"])
         if "o" in raw:                      # o:p8,t1,c1,a+  (p = packet size in KB)
             for part in raw["o"].split(","):
                 if part[:1] == "p" and part[1:].isdigit():
@@ -232,7 +270,7 @@ class Printer:
             if line.startswith(prefix + ":") and '"fail"' in line:
                 raise PrinterError("printer refused: " + line)
             if line.startswith("E"):
-                raise PrinterError("printer error " + line)
+                raise PrinterError("the printer refused the command (" + line + ")")
         raise PrinterError("printer did not start " + prefix)
 
     # Loading: the printer heats the nozzle, then feeds filament until told to stop (load_done), or stops by itself

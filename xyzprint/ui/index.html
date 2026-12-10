@@ -331,6 +331,10 @@ async function tick() {
     const printing = s.state_code && s.state_code !== 9511 && s.progress_pct != null;
     $('printPct').style.width = (printing ? s.progress_pct : 0) + '%';
     if (printing) $('detail').innerHTML += `<br>${s.progress_pct}% · ${s.remaining_min} min left`;
+    if (s.errors && s.errors.length) {
+      $('state').textContent = (s.state || '?') + ': stopped by an error';
+      $('detail').innerHTML = s.errors.map(e => `<span class="bad">${e}</span>`).join('<br>') + '<br>' + $('detail').innerHTML;
+    }
   } else {
     $('state').textContent = s ? 'printer not answering' : 'not connected';
     $('detail').textContent = s ? s.error_msg : (d.ports.length ? d.ports.join(', ') : 'Plug the printer in by USB and switch it on.');
