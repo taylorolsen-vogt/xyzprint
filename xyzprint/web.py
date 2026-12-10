@@ -29,7 +29,7 @@ from urllib.parse import urlparse, parse_qs, unquote
 from . import threew, mesh, jobs
 from .printer import Printer, PrinterError, find_ports
 from .resume import resume_gcode
-from .slicer import slice_stl, find_prusaslicer
+from .slicer import slice_stl, find_prusaslicer, PROFILE
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 IMPORTS = os.path.join(os.path.dirname(HERE), "imports")
@@ -89,7 +89,8 @@ def estimate(gcode_path):
 
 
 def _key(path, transform, brim, supports):
-    return json.dumps([path, os.path.getmtime(path), transform, brim, supports], sort_keys=True)
+    # the profile's time too: a changed profile must re-slice
+    return json.dumps([path, os.path.getmtime(path), os.path.getmtime(PROFILE), transform, brim, supports], sort_keys=True)
 
 
 def do_slice(path, transform, brim, supports):
