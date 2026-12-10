@@ -12,6 +12,7 @@ API:
   POST /api/action {cmd}          cancel / pause / resume / home / load / unload / cleared
   POST /api/resume {layer}        finish the last stopped print from that layer (see resume.py)
   POST /api/dismiss               hide the last stopped print's banner
+  POST /api/library {action, path}  done (to history) / again (back to Up next) / delete (off the list)
 Local only (binds 127.0.0.1). One USB operation at a time; slicing and printing run in a background thread.
 A watcher thread reads the printer's status every few seconds, keeps a black box of each print and alerts
 when a print stops (see jobs.py), whether or not the window is open.
@@ -26,7 +27,7 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, unquote
 
-from . import threew, mesh, jobs
+from . import threew, mesh, jobs, library
 from .printer import Printer, PrinterError, find_ports
 from .resume import resume_gcode
 from .slicer import slice_stl, find_prusaslicer, PROFILE
@@ -141,7 +142,8 @@ def run_job(kind, path, transform, brim, supports, port, resume=None):
         log("upload finished; printing")
         sent = open(gcode, errors="replace").read() if gcode else threew.decode(data)[0]
         r = resume or {}
-        job = jobs.Job.create(os.path.basename(path), sent, r.get("source"), r.get("first_layer", 1), r.get("parent"))
+        job = jobs.Job.create(os.path.basename(path), sent, r.get("source"), r.get("first_layer", 1), r.get("parent"),
+                              model=r.get("model", path))
         WATCH.start(job)
         log("black box: " + os.path.relpath(job.folder, os.path.dirname(HERE)))
     except Exception as e:  # noqa: BLE001  (shown in the app)
@@ -170,6 +172,8 @@ def poll(usb_port):
             STATUS.update(printer=st, at=time.time())
             try:
                 end = WATCH.update(st)
+                if end and end["kind"] == "finished":
+                    library.mark_done(end.get("model"), "printed", end.get("folder"))
                 if end:
                     log("print %s%s" % (end["kind"], (": " + end["reason"]) if end.get("reason") else ""))
             except Exception:  # noqa: BLE001  (the watcher must never stop polling)
@@ -215,7 +219,8 @@ def serve(folder, port_number=8772, usb_port=None):
             if u.path in ("/", "/index.html"):
                 self._send(open(os.path.join(HERE, "ui", "index.html"), "rb").read(), "text/html; charset=utf-8")
             elif u.path == "/api/files":
-                self._json({"folder": folder, "files": list_files(folder), "slicer": find_prusaslicer()})
+                up, hist = library.split(list_files(folder))
+                self._json({"folder": folder, "files": up, "history": hist, "slicer": find_prusaslicer()})
             elif u.path == "/api/model":
                 p = self._path_ok(unquote(q.get("path", [""])[0]))
                 if not p:
@@ -244,6 +249,7 @@ def serve(folder, port_number=8772, usb_port=None):
                     return self._json({"error": "only .stl, .gcode or .3w"}, 400)
                 dst = os.path.join(IMPORTS, name)
                 open(dst, "wb").write(raw)
+                library.restore(dst)
                 log("imported " + name)
                 return self._json({"path": dst})
             body = json.loads(raw or b"{}")
@@ -276,8 +282,24 @@ def serve(folder, port_number=8772, usb_port=None):
                 jobs.dismiss(j)
                 threading.Thread(target=run_job, args=("print", p, {}, 0.0, False, usb_port),
                                  kwargs={"resume": {"source": source, "first_layer": info["layer"],
-                                                    "parent": j.folder}}, daemon=True).start()
+                                                    "parent": j.folder, "model": j.info.get("model")}},
+                                 daemon=True).start()
                 self._json({"started": "print", "layer": info["layer"], "z": info["z"]})
+            elif u.path == "/api/library":
+                act, path = body.get("action"), os.path.abspath(body.get("path") or "")
+                if not path.startswith(allowed):
+                    return self._json({"error": "not in the print folder or imports"}, 400)
+                if act == "done":
+                    library.mark_done(path, "marked")
+                elif act == "again":
+                    library.print_again(path)
+                elif act == "delete":
+                    trashed = library.delete(path)
+                    log("deleted %s%s" % (os.path.basename(path), " (moved to the Trash)" if trashed else
+                                          " from the list (the file stays in the print folder)"))
+                else:
+                    return self._json({"error": "unknown action"}, 400)
+                self._json({"ok": True})
             elif u.path == "/api/dismiss":
                 j = jobs.stopped_job()
                 if j:

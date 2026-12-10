@@ -131,7 +131,7 @@ class Job:
         self.info = _read_json(os.path.join(folder, "job.json"))
 
     @classmethod
-    def create(cls, name, gcode_text, source_text=None, first_layer=1, parent=None):
+    def create(cls, name, gcode_text, source_text=None, first_layer=1, parent=None, model=None):
         os.makedirs(JOBS, exist_ok=True)
         stem = re.sub(r"[^\w.-]+", "_", os.path.splitext(name)[0])[:60]
         folder = base = os.path.join(JOBS, time.strftime("%Y%m%d-%H%M%S-") + stem)
@@ -143,7 +143,8 @@ class Job:
         _write(os.path.join(folder, "print.gcode"), gcode_text)
         _write(os.path.join(folder, "source.gcode"), source_text or gcode_text)
         info = {"name": name, "started": time.strftime("%Y-%m-%d %H:%M:%S"), "first_layer": first_layer,
-                "layers": layer_table(gcode_text, first_layer), "parent": parent, "end": None}
+                "layers": layer_table(gcode_text, first_layer), "parent": parent, "end": None,
+                "model": model}
         info["total_layers"] = len(layer_table(source_text or gcode_text))
         _write(os.path.join(folder, "job.json"), json.dumps(info, indent=1))
         _write(CURRENT, json.dumps({"folder": folder}))
@@ -218,7 +219,7 @@ class Watch:
         job = self.job
         pos = self.position or (job.info["layers"][0] if job.info["layers"] else None)
         end = {"kind": kind, "at": time.strftime("%Y-%m-%d %H:%M:%S"), "reason": reason, "advice": advice,
-               "pct": self.last_pct}
+               "pct": self.last_pct, "model": job.info.get("model"), "folder": job.folder}
         if kind == "stopped" and pos:
             end.update(layer=pos["layer"], z=pos["z"])
         job.info["end"] = end

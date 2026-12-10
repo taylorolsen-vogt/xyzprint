@@ -59,6 +59,14 @@ python3 -m xyzprint ui                           # the app's page in a browser: 
 python3 -m unittest discover -s tests -v         # tests (include a fake printer on a virtual serial port)
 ```
 
+## Up next and history
+
+The left panel lists **Up next**: the models still to print. When the safety net sees a print finish, that model
+moves to **History** (newest first, with the date). Hover a row: ✓ moves it to History by hand (for something
+printed some other way), ↺ puts a History entry back in Up next, ✕ deletes it from the list. Deleting never touches
+the model files in your print folder; imported copies (`~/xyzprint/imports`) go to the Trash. The lists are kept in
+`~/xyzprint/library.json`.
+
 ## Safety net
 
 Every print gets a black box in `~/xyzprint/jobs/`: the G-code that was sent and the printer's status every few
@@ -81,6 +89,7 @@ The layer shown is an estimate from the printer's percent (see `docs/hardware-no
 | `xyzprint/printer.py` | USB protocol: `XYZv3/query=a`, `XYZv3/upload=…` + 8 KB blocks, actions |
 | `xyzprint/slicer.py`, `profiles/` | PrusaSlicer command line + the mini w+ profile |
 | `xyzprint/jobs.py` | the safety net: black box per print, where it is, stall/error watch, alerts |
+| `xyzprint/library.py` | Up next / History, and deleting from the list |
 | `xyzprint/resume.py` | G-code that finishes a stopped print from a given layer |
 | `xyzprint/mesh.py` | rotate / scale an STL before slicing, so the plate view is what prints |
 | `xyzprint/web.py`, `xyzprint/ui/index.html` | the app's local server and page (three.js) |

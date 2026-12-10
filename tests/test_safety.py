@@ -45,7 +45,7 @@ class Safety(unittest.TestCase):
         jobs.JOBS, jobs.CURRENT, jobs.alert = self._saved
 
     def watch(self, gcode=None):
-        job = jobs.Job.create("rail.stl", gcode or part())
+        job = jobs.Job.create("rail.stl", gcode or part(), model="/models/rail.stl")
         w = jobs.Watch(job, now=self.clock)
         return w, job
 
@@ -104,6 +104,7 @@ class Safety(unittest.TestCase):
             self.feed(w, 9505, pct)
         end = self.feed(w, 9509, 100)
         self.assertEqual(end["kind"], "finished")
+        self.assertEqual(end["model"], "/models/rail.stl")      # so it can move to History
         self.assertIsNone(jobs.stopped_job())
 
     def test_user_cancel_is_not_an_alarm(self):

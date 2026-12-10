@@ -27,7 +27,14 @@
   .files div { padding:6px 8px; border-radius:6px; cursor:pointer; display:flex; justify-content:space-between; gap:8px; }
   .files div:hover { background:var(--bg); }
   .files div.on { background:var(--blue2); color:var(--blue); font-weight:600; }
-  .files span.k { color:var(--mute); font-weight:400; }
+  .files span.k { color:var(--mute); font-weight:400; white-space:nowrap; }
+  .files .acts { display:none; gap:2px; }
+  .files div:hover .acts { display:flex; } .files div:hover span.k { display:none; }
+  .files .acts button { border:0; background:transparent; color:var(--mute); cursor:pointer; padding:0 5px; font:inherit; border-radius:4px; }
+  .files .acts button:hover { background:#fff; color:var(--ink); }
+  .files .acts button.del:hover { color:var(--red); }
+  .files div.gone { opacity:.5; cursor:default; }
+  #history div span:first-child { overflow:hidden; text-overflow:ellipsis; }
   .drop { border:1.5px dashed #c8ced8; border-radius:8px; padding:12px; text-align:center; color:var(--mute); margin-top:10px; }
   label.row { display:flex; justify-content:space-between; align-items:center; margin:6px 0; }
   input[type=number] { width:64px; padding:3px 6px; border:1px solid var(--line); border-radius:5px; font:inherit; }
@@ -75,15 +82,20 @@
 <main>
   <aside class="left">
     <section>
-      <h3>Models</h3>
+      <h3>Up next</h3>
       <div class="files" id="files"></div>
+      <div class="muted" id="noFiles" style="display:none;padding:6px 8px">Nothing left to print.</div>
       <div class="drop" id="drop">Drop an .stl here or <a href="#" id="open">open a file…</a><input type="file" id="fileIn" accept=".stl,.gcode,.3w" hidden></div>
+    </section>
+    <section id="histSec" style="display:none">
+      <h3>History</h3>
+      <div class="files" id="history"></div>
     </section>
     <section>
       <h3>Print settings</h3>
       <label class="row">Brim (mm) <input type="number" id="brim" min="0" max="20" value="0"></label>
       <label class="row">Supports (floor only) <input type="checkbox" id="supports"></label>
-      <div class="muted" style="margin-top:8px">PLA · 0.2 mm layers · 6 walls · 20% infill · nozzle 200 °C</div>
+      <div class="muted" style="margin-top:8px">PLA · 0.2 mm layers · 6 walls · 20% infill · nozzle 210 °C · fan 35%</div>
     </section>
     <section>
       <h3>Folder</h3>
@@ -292,9 +304,33 @@ async function loadFiles(selectPath) {
   const d = await api('/api/files');
   $('folder').textContent = d.folder;
   $('slicerInfo').textContent = d.slicer ? 'Slicer: PrusaSlicer' : 'PrusaSlicer is not installed: STL files can be viewed but not sliced.';
-  $('files').innerHTML = d.files.map(f => `<div data-path="${f.path}"><span>${f.name}</span><span class="k">${f.size_kb} KB</span></div>`).join('');
-  document.querySelectorAll('.files div').forEach((el, i) => el.onclick = () => pick(d.files[i]));
-  const s = d.files.find(f => f.path === selectPath) || (!current && d.files[0]);
+  const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  $('files').innerHTML = d.files.map(f => `<div data-path="${esc(f.path)}"><span>${esc(f.name)}</span><span class="k">${f.size_kb} KB</span>
+    <span class="acts"><button data-act="done" title="Printed: move to History">✓</button><button class="del" data-act="delete" title="Delete">✕</button></span></div>`).join('');
+  $('noFiles').style.display = d.files.length ? 'none' : 'block';
+  const when = t => { const [day, hm] = t.split(' '), [, m, dd] = day.split('-'); return `${+m}/${+dd} ${hm.slice(0, 5)}`; };
+  $('history').innerHTML = d.history.map(f => `<div data-path="${esc(f.path)}" class="${f.missing ? 'gone' : ''}"
+    title="${f.how === 'printed' ? 'Printed' : 'Marked printed'} ${when(f.done_at)}${f.missing ? ' (file no longer there)' : ''}">
+    <span>${esc(f.name)}</span><span class="k">${when(f.done_at)}</span>
+    <span class="acts"><button data-act="again" title="Print again: back to Up next">↺</button><button class="del" data-act="delete" title="Delete">✕</button></span></div>`).join('');
+  $('histSec').style.display = d.history.length ? 'block' : 'none';
+  const rows = [[$('files'), d.files], [$('history'), d.history]];
+  for (const [box, list] of rows) box.querySelectorAll(':scope > div').forEach((el, i) => {
+    el.onclick = () => { if (!list[i].missing) pick(list[i]); };
+    el.querySelectorAll('[data-act]').forEach(b => b.onclick = async e => {
+      e.stopPropagation();
+      const f = list[i], act = b.dataset.act;
+      if (act === 'delete') {
+        const imported = f.name.startsWith('imported/');
+        if (!confirm(`Delete ${f.name}?\n\n${imported ? 'It moves to the Trash.' : 'It comes off the list; the file stays in your print folder.'}`)) return;
+      }
+      const r = await api('/api/library', { method: 'POST', body: JSON.stringify({ action: act, path: f.path }) });
+      if (r.error) return alert(r.error);
+      if (act === 'delete' && current && current.path === f.path) current = null;
+      loadFiles(current && current.path);
+    });
+  });
+  const s = d.files.find(f => f.path === selectPath) || d.history.find(f => f.path === selectPath && !f.missing) || (!current && d.files[0]);
   if (s) pick(s);
 }
 async function importFile(file) {
@@ -378,6 +414,8 @@ async function tick() {
     $('stopDo').textContent = S.end.advice || '';
     $('resLayer').max = S.layers.length; $('resLayer').value = S.end.layer || 1; resZ();
   }
+  if (lastWatch && !W) loadFiles(current && current.path);   // a print just ended: it may have moved to History
+  lastWatch = W;
   $('job').innerHTML = J.file ? `<b>${J.file}</b><br>${J.error ? '<span class="bad">' + J.error + '</span>' : J.step}` : 'none';
   $('jobPct').style.width = (J.step === 'uploading' ? J.pct : 0) + '%';
   $('log').textContent = J.log.slice(-60).join('\n'); $('log').scrollTop = 1e9;
@@ -388,7 +426,7 @@ async function tick() {
     if (!J.error) buildPreview(await (await fetch('/api/gcode')).text()); else $('msg').textContent = 'Slicing failed: ' + J.error;
   }
 }
-let stopShown = null, stopLayers = [];
+let stopShown = null, stopLayers = [], lastWatch = null;
 function resZ() { const r = stopLayers.find(l => l.layer === +$('resLayer').value); $('resZ').textContent = r ? `starts at ${r.z.toFixed(1)} mm` : ''; }
 $('resLayer').oninput = resZ;
 $('resGo').onclick = async () => {
