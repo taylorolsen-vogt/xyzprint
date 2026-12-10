@@ -27,8 +27,12 @@ ending with `$`. Idle is state 9511.
   nozzle (the app's *Done*). If nothing is sent, the printer stops by itself after a few minutes.
 - Unloading works the same way with `unload:new` / `unload:cancel`.
 
+## Print time
+- 12/10, 04_rail_right with the 210 °C / gentle-fan profile: PrusaSlicer said 51 min 56 s; upload to "finished" took
+  63 min 38 s (about 1.23x, including heating and the printer's own bed taps). Printed well.
+
 ## Still to check
-- Real print time versus PrusaSlicer's estimate (the profile has no machine acceleration limits set).
+- Whether the ~1.23x print-time ratio holds on bigger parts (the profile has no machine acceleration limits set).
 - Z offset adjustment (`XYZv3/config=zoffset:get` / `set[n]`) is not in the app yet.
 
 ## Errors
@@ -66,8 +70,12 @@ ending with `$`. Idle is state 9511.
   nozzle (the app's *Done*). If nothing is sent, the printer stops by itself after a few minutes.
 - Unloading works the same way with `unload:new` / `unload:cancel`.
 
+## Print time
+- 12/10, 04_rail_right with the 210 °C / gentle-fan profile: PrusaSlicer said 51 min 56 s; upload to "finished" took
+  63 min 38 s (about 1.23x, including heating and the printer's own bed taps). Printed well.
+
 ## Still to check
-- Real print time versus PrusaSlicer's estimate (the profile has no machine acceleration limits set).
+- Whether the ~1.23x print-time ratio holds on bigger parts (the profile has no machine acceleration limits set).
 - Z offset adjustment (`XYZv3/config=zoffset:get` / `set[n]`) is not in the app yet.
 
 ## Errors
