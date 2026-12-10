@@ -52,6 +52,10 @@
   .ctl { display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-top:10px; }
   .ctl .btn { padding:6px 8px; }
   pre { background:var(--bg); padding:8px; border-radius:6px; max-height:220px; overflow:auto; font:11px ui-monospace, Menlo, monospace; margin:0; white-space:pre-wrap; }
+  .stop { display:none; margin:0 0 12px; padding:10px 12px; border-radius:8px; background:#fdecea; border:1px solid #f3c2bf; }
+  .stop b { color:var(--red); }
+  .stop .row2 { display:flex; gap:6px; align-items:center; margin-top:8px; flex-wrap:wrap; }
+  .where { margin-top:6px; font-weight:600; }
   .msg { position:absolute; inset:0; display:none; align-items:center; justify-content:center; color:var(--mute); font-size:14px; pointer-events:none; }
 </style>
 <script type="importmap">
@@ -105,8 +109,16 @@
   <aside class="right">
     <section>
       <h3>Printer</h3>
+      <div class="stop" id="stop">
+        <b id="stopTitle"></b>
+        <div id="stopWhy" style="margin-top:4px"></div>
+        <div id="stopDo" class="muted" style="margin-top:4px"></div>
+        <div class="row2">Resume from layer <input type="number" id="resLayer" min="1" style="width:56px"> <span class="muted" id="resZ"></span></div>
+        <div class="row2"><button class="btn primary" id="resGo">Resume</button><button class="btn" id="resNo">Dismiss</button></div>
+      </div>
       <div class="state" id="state">…</div>
       <div class="muted" id="detail"></div>
+      <div class="where" id="where"></div>
       <div class="bar"><div id="printPct"></div></div>
       <div class="ctl">
         <button class="btn" data-a="pause">Pause</button><button class="btn" data-a="resume">Resume</button>
@@ -327,10 +339,10 @@ async function tick() {
   if (s && !s.error_msg) {
     $('state').textContent = s.state || '?';
     $('detail').innerHTML = [s.name, s.nozzle_c != null ? `nozzle ${s.nozzle_c} °C${s.nozzle_target_c ? ' → ' + s.nozzle_target_c : ''}` : '',
-      s.filament_left_m != null ? `filament ${s.filament_left_m} m left` : '', s.firmware ? 'firmware ' + s.firmware : ''].filter(Boolean).join('<br>');
+      s.firmware ? 'firmware ' + s.firmware : ''].filter(Boolean).join('<br>');
     const printing = s.state_code && s.state_code !== 9511 && s.progress_pct != null;
     $('printPct').style.width = (printing ? s.progress_pct : 0) + '%';
-    if (printing) $('detail').innerHTML += `<br>${s.progress_pct}% · ${s.remaining_min} min left`;
+    if (printing) $('detail').innerHTML += `<br>${s.progress_pct}%`;
     if (s.errors && s.errors.length) {
       $('state').textContent = (s.state || '?') + ': stopped by an error';
       $('detail').innerHTML = s.errors.map(e => `<span class="bad">${e}</span>`).join('<br>') + '<br>' + $('detail').innerHTML;
@@ -352,6 +364,20 @@ async function tick() {
     $('feedText').textContent = 'Unloading: when the filament is free of the extruder, press Done and pull it out.';
     $('feedDone').textContent = 'Done: filament is out'; $('feedDone').dataset.cmd = 'unload_done';
   }
+  // where the watched print is (an estimate from the printer's percent: see jobs.py)
+  const W = d.watch, P = W && W.position;
+  $('where').innerHTML = P ? `Layer ≈ ${P.layer} of ${W.total_layers} · ${P.z.toFixed(1)} mm <a href="#" id="showWhere">show</a>` : '';
+  if (P) $('showWhere').onclick = e => { e.preventDefault(); showWhere(P); };
+  // a print that stopped: why, what to do, resume from a layer
+  const S = d.stopped;
+  $('stop').style.display = S ? 'block' : 'none';
+  if (S && stopShown !== S.folder) {
+    stopShown = S.folder; stopLayers = S.layers;
+    $('stopTitle').textContent = 'Print stopped: ' + S.name;
+    $('stopWhy').textContent = S.end.reason + (S.end.layer ? ` At layer ${S.end.layer} of ${S.total_layers} (${S.end.z.toFixed(1)} mm).` : '');
+    $('stopDo').textContent = S.end.advice || '';
+    $('resLayer').max = S.layers.length; $('resLayer').value = S.end.layer || 1; resZ();
+  }
   $('job').innerHTML = J.file ? `<b>${J.file}</b><br>${J.error ? '<span class="bad">' + J.error + '</span>' : J.step}` : 'none';
   $('jobPct').style.width = (J.step === 'uploading' ? J.pct : 0) + '%';
   $('log').textContent = J.log.slice(-60).join('\n'); $('log').scrollTop = 1e9;
@@ -361,6 +387,23 @@ async function tick() {
     waitingSlice = false;
     if (!J.error) buildPreview(await (await fetch('/api/gcode')).text()); else $('msg').textContent = 'Slicing failed: ' + J.error;
   }
+}
+let stopShown = null, stopLayers = [];
+function resZ() { const r = stopLayers.find(l => l.layer === +$('resLayer').value); $('resZ').textContent = r ? `starts at ${r.z.toFixed(1)} mm` : ''; }
+$('resLayer').oninput = resZ;
+$('resGo').onclick = async () => {
+  const n = +$('resLayer').value, r = stopLayers.find(l => l.layer === n);
+  if (!r) return alert('Pick a layer from 1 to ' + stopLayers.length);
+  if (!confirm(`Resume from layer ${n} (${r.z.toFixed(1)} mm)?\n\n• The part is still on the bed and hasn't moved.\n• Nothing above ${r.z.toFixed(1)} mm has printed yet (measure it).\n• Watch the start: the nozzle homes at the edge, rises, then comes down onto the part. If it heads down over the part, switch the printer off.`)) return;
+  const x = await api('/api/resume', { method: 'POST', body: JSON.stringify({ layer: n }) });
+  if (x.error) alert(x.error); stopShown = null; tick();
+};
+$('resNo').onclick = async () => { await api('/api/dismiss', { method: 'POST' }); stopShown = null; tick(); };
+async function showWhere(P) {
+  const r = await fetch('/api/gcode?job=current'); if (!r.ok) return;
+  buildPreview(await r.text());
+  const k = layerZ.findIndex(z => Math.abs(z - P.z) < 0.01);
+  if (k >= 0) { $('layer').value = k + 1; showLayer(k + 1); }
 }
 $('feedDone').onclick = async () => { const r = await api('/api/action', { method: 'POST', body: JSON.stringify({ cmd: $('feedDone').dataset.cmd }) }); if (r.error) alert(r.error); tick(); };
 loadFiles(); tick(); setInterval(tick, 2500); setMode('model');

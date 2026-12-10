@@ -8,9 +8,13 @@ API:
   POST /api/slice  {path, transform, brim, supports}     slice only -> estimates + toolpath preview
   GET  /api/gcode                 the last sliced G-code (for the preview)
   POST /api/print  {path, transform, brim, supports}     slice if needed, convert, upload, print
-  GET  /api/status                printer status + current job
+  GET  /api/status                printer status + current job + the watched print (where it is, how it ended)
   POST /api/action {cmd}          cancel / pause / resume / home / load / unload / cleared
+  POST /api/resume {layer}        finish the last stopped print from that layer (see resume.py)
+  POST /api/dismiss               hide the last stopped print's banner
 Local only (binds 127.0.0.1). One USB operation at a time; slicing and printing run in a background thread.
+A watcher thread reads the printer's status every few seconds, keeps a black box of each print and alerts
+when a print stops (see jobs.py), whether or not the window is open.
 """
 import json
 import os
@@ -22,8 +26,9 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, unquote
 
-from . import threew, mesh
+from . import threew, mesh, jobs
 from .printer import Printer, PrinterError, find_ports
+from .resume import resume_gcode
 from .slicer import slice_stl, find_prusaslicer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -32,6 +37,9 @@ USB = threading.Lock()
 JOB = {"active": False, "kind": None, "file": None, "step": "", "pct": 0, "log": [], "error": None,
        "sliced": None, "estimate": None}
 SLICED = {"key": None, "gcode": None}
+STATUS = {"printer": None, "at": 0}
+WATCH = jobs.Watch(jobs.Job.current())
+POLL_S = 5
 
 
 def log(msg):
@@ -103,7 +111,8 @@ def do_slice(path, transform, brim, supports):
     return out
 
 
-def run_job(kind, path, transform, brim, supports, port):
+def run_job(kind, path, transform, brim, supports, port, resume=None):
+    """resume: {"source": full G-code text, "first_layer": n, "parent": folder} when finishing a stopped print."""
     JOB.update(active=True, kind=kind, file=os.path.basename(path), step="preparing", pct=0, error=None)
     try:
         ext = os.path.splitext(path)[1].lower()
@@ -129,6 +138,11 @@ def run_job(kind, path, transform, brim, supports, port):
             p.upload_and_print(data, progress=lambda f: JOB.update(pct=round(f * 100)))
         JOB["step"] = "sent: the printer is printing"
         log("upload finished; printing")
+        sent = open(gcode, errors="replace").read() if gcode else threew.decode(data)[0]
+        r = resume or {}
+        job = jobs.Job.create(os.path.basename(path), sent, r.get("source"), r.get("first_layer", 1), r.get("parent"))
+        WATCH.start(job)
+        log("black box: " + os.path.relpath(job.folder, os.path.dirname(HERE)))
     except Exception as e:  # noqa: BLE001  (shown in the app)
         JOB["error"] = str(e)
         JOB["step"] = "failed"
@@ -136,6 +150,37 @@ def run_job(kind, path, transform, brim, supports, port):
         traceback.print_exc()
     finally:
         JOB["active"] = False
+
+
+def poll(usb_port):
+    """Read the printer every few seconds (unless a USB job holds the port) and feed the watcher."""
+    while True:
+        st = None
+        if not JOB["active"] and USB.acquire(timeout=1):
+            try:
+                if find_ports():
+                    with Printer(usb_port, timeout=3) as p:
+                        st = p.query()
+                        st.pop("raw", None)
+            except Exception as e:  # noqa: BLE001
+                st = {"error_msg": str(e)}
+            finally:
+                USB.release()
+            STATUS.update(printer=st, at=time.time())
+            try:
+                end = WATCH.update(st)
+                if end:
+                    log("print %s%s" % (end["kind"], (": " + end["reason"]) if end.get("reason") else ""))
+            except Exception:  # noqa: BLE001  (the watcher must never stop polling)
+                traceback.print_exc()
+        time.sleep(POLL_S)
+
+
+def stopped_view():
+    j = jobs.stopped_job()
+    if not j or j.info["end"].get("dismissed"):
+        return None
+    return dict(j.summary(), layers=[{"layer": r["layer"], "z": r["z"]} for r in jobs.layer_table(j.source())])
 
 
 def serve(folder, port_number=8772, usb_port=None):
@@ -177,21 +222,15 @@ def serve(folder, port_number=8772, usb_port=None):
                 self._send(open(p, "rb").read(), "application/octet-stream")
             elif u.path == "/api/gcode":
                 g = SLICED.get("gcode")
+                if q.get("job") == ["current"]:
+                    v = WATCH.view()
+                    g = os.path.join(v["folder"], "print.gcode") if v else None
                 if not g or not os.path.exists(g):
                     return self._json({"error": "nothing sliced yet"}, 404)
                 self._send(open(g, "rb").read(), "text/plain; charset=utf-8")
             elif u.path == "/api/status":
-                st, ports = None, find_ports()
-                if ports and not JOB["active"] and USB.acquire(timeout=0.2):
-                    try:
-                        with Printer(usb_port, timeout=3) as p:
-                            st = p.query()
-                            st.pop("raw", None)
-                    except Exception as e:  # noqa: BLE001
-                        st = {"error_msg": str(e)}
-                    finally:
-                        USB.release()
-                self._json({"printer": st, "ports": ports, "job": JOB})
+                self._json({"printer": STATUS["printer"], "ports": find_ports(), "job": JOB,
+                            "watch": WATCH.view(), "stopped": stopped_view()})
             else:
                 self._json({"error": "not found"}, 404)
 
@@ -218,8 +257,43 @@ def serve(folder, port_number=8772, usb_port=None):
                 threading.Thread(target=run_job, args=(kind, p, body.get("transform") or {}, float(body.get("brim", 0)),
                                                        bool(body.get("supports")), usb_port), daemon=True).start()
                 self._json({"started": kind})
+            elif u.path == "/api/resume":
+                j = jobs.stopped_job()
+                if not j:
+                    return self._json({"error": "no stopped print to resume"}, 400)
+                if JOB["active"]:
+                    return self._json({"error": "busy: " + JOB["step"]}, 409)
+                try:
+                    source = j.source()
+                    text, info = resume_gcode(source, int(body.get("layer")))
+                except (ValueError, TypeError) as e:
+                    return self._json({"error": str(e)}, 400)
+                base = re.sub(r"\.from-layer-\d+$", "", os.path.splitext(j.info["name"])[0])
+                p = os.path.join(IMPORTS, "%s.from-layer-%d.gcode" % (base, info["layer"]))
+                open(p, "w").write(text)
+                log("resume %s from layer %d (%.2f mm)" % (base, info["layer"], info["z"]))
+                jobs.dismiss(j)
+                threading.Thread(target=run_job, args=("print", p, {}, 0.0, False, usb_port),
+                                 kwargs={"resume": {"source": source, "first_layer": info["layer"],
+                                                    "parent": j.folder}}, daemon=True).start()
+                self._json({"started": "print", "layer": info["layer"], "z": info["z"]})
+            elif u.path == "/api/dismiss":
+                j = jobs.stopped_job()
+                if j:
+                    jobs.dismiss(j)
+                self._json({"ok": True})
             elif u.path == "/api/action":
                 cmd = body.get("cmd")
+                code = (STATUS["printer"] or {}).get("state_code")
+                if cmd == "resume" and code is not None and code != 9601:
+                    return self._json({"error": "Resume only continues a paused print, and the printer is '%s'. "
+                                       "To finish a print that stopped, use Resume from layer." %
+                                       STATUS["printer"].get("state")}, 409)
+                if cmd == "pause" and code is not None and code not in jobs.PRINTING:
+                    return self._json({"error": "Nothing to pause: the printer is '%s'." %
+                                       STATUS["printer"].get("state")}, 409)
+                if cmd == "cancel":
+                    WATCH.cancelled_by_user()
                 try:
                     with USB, Printer(usb_port, log=log) as pr:
                         {"cancel": pr.cancel, "pause": pr.pause, "resume": pr.resume, "home": pr.home,
@@ -233,6 +307,7 @@ def serve(folder, port_number=8772, usb_port=None):
             else:
                 self._json({"error": "not found"}, 404)
 
+    threading.Thread(target=poll, args=(usb_port,), daemon=True).start()
     srv = ThreadingHTTPServer(("127.0.0.1", port_number), H)
     print("xyzprint on http://127.0.0.1:%d  (files from %s)" % (port_number, folder), flush=True)
     srv.serve_forever()

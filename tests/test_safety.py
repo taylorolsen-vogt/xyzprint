@@ -1,0 +1,145 @@
+"""Tests for the safety net: layer table, the watcher (replaying the 12/10 freeze), resume files, error words.
+Run: python3 -m unittest discover -s tests -v   (from ~/xyzprint)
+"""
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from xyzprint import jobs  # noqa: E402
+from xyzprint.printer import describe_errors, error_advice  # noqa: E402
+from xyzprint.resume import resume_gcode  # noqa: E402
+
+
+def part(layers=10, per_layer=10.0):
+    """A small sliced-looking part: each layer extrudes per_layer mm, with a retract/un-retract between layers."""
+    out = ["; test part", "M104 S205", "G28", "G92 E0"]
+    for n in range(layers):
+        z = 0.3 + 0.2 * n
+        out += [";LAYER_CHANGE", ";Z:%.1f" % z, ";HEIGHT:0.2", "G1 E-1 F1800", "G92 E0", "G1 Z%.1f" % z,
+                "G1 X70 Y20 F3000", "G1 E1 F1800", "G1 X80 Y20 E%.3f" % (1 + per_layer / 2),
+                "G1 X80 Y130 E%.3f" % (1 + per_layer)]
+    return "\n".join(out) + "\n"
+
+
+class Clock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+class Safety(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self._saved = (jobs.JOBS, jobs.CURRENT, jobs.alert)
+        jobs.JOBS, jobs.CURRENT = self.tmp, os.path.join(self.tmp, "current.json")
+        self.alerts = []
+        jobs.alert = lambda title, text: self.alerts.append((title, text))
+        self.clock = Clock()
+
+    def tearDown(self):
+        jobs.JOBS, jobs.CURRENT, jobs.alert = self._saved
+
+    def watch(self, gcode=None):
+        job = jobs.Job.create("rail.stl", gcode or part())
+        w = jobs.Watch(job, now=self.clock)
+        return w, job
+
+    def feed(self, w, code, pct, err="0", dt=15):
+        self.clock.t += dt
+        return w.update({"state_code": code, "state": "x", "progress_pct": pct, "error": err})
+
+    def test_layer_table_counts_unretracts(self):
+        t = jobs.layer_table(part(10))
+        self.assertEqual([r["layer"] for r in t], list(range(1, 11)))
+        self.assertEqual(t[0]["pct"], 0)
+        self.assertAlmostEqual(t[5]["pct"], 50, delta=1)
+        self.assertEqual(jobs.layer_at(t, 52)["layer"], 6)
+        self.assertEqual(jobs.layer_table(part(3), first_layer=21)[0]["layer"], 21)
+
+    def test_the_12_10_freeze(self):
+        """Stuck at 74% with a cartridge chip error, then a fake 100%, finishing, cancelling."""
+        w, job = self.watch()
+        for pct in (0, 10, 30, 50, 70, 74):
+            self.assertIsNone(self.feed(w, 9505, pct))
+        end = self.feed(w, 9505, 74, err="1073742344")
+        self.assertEqual(end["kind"], "stopped")
+        self.assertEqual(end["layer"], 8)                 # 74% of a 10-layer part: layer 8 had started
+        self.assertIn("cartridge chip", end["reason"])
+        self.assertIn("Reseat the cartridge", end["advice"])
+        self.assertEqual(len(self.alerts), 1)
+        self.assertEqual(jobs.stopped_job().info["end"]["layer"], 8)
+        self.assertIsNone(jobs.Job.current())
+        # what came after changes nothing
+        self.assertIsNone(self.feed(w, 9505, 100, err="1073742344"))
+        self.assertIsNone(self.feed(w, 9602, 0))
+
+    def test_stall_without_error(self):
+        w, _ = self.watch()
+        for pct in range(0, 41, 2):
+            self.feed(w, 9505, pct, dt=30)               # 1% every 15 s
+        end = None
+        for _ in range(30):
+            end = end or self.feed(w, 9505, 40, dt=15)
+        self.assertEqual(end["kind"], "stopped")
+        self.assertIn("Stalled", end["reason"])
+        self.assertEqual(end["layer"], 5)
+
+    def test_no_false_stall_on_a_slow_print(self):
+        w, _ = self.watch()
+        for pct in range(0, 20):
+            self.assertIsNone(self.feed(w, 9505, pct, dt=600))   # 10 min per percent
+        self.assertIsNone(self.feed(w, 9505, 19, dt=1200))       # 20 more minutes on the same percent: fine
+
+    def test_finished(self):
+        w, _ = self.watch()
+        for pct in (0, 50, 98, 100):
+            self.feed(w, 9505, pct)
+        end = self.feed(w, 9509, 100)
+        self.assertEqual(end["kind"], "finished")
+        self.assertIsNone(jobs.stopped_job())
+
+    def test_user_cancel_is_not_an_alarm(self):
+        w, _ = self.watch()
+        self.feed(w, 9505, 20)
+        w.cancelled_by_user()
+        end = self.feed(w, 9602, 0)
+        self.assertEqual(end["kind"], "cancelled")
+        self.assertEqual(self.alerts, [])
+
+    def test_power_cycle_mid_print(self):
+        w, _ = self.watch()
+        self.feed(w, 9505, 30)
+        self.clock.t += 60
+        w.update(None)
+        end = self.feed(w, 9511, None)
+        self.assertEqual(end["kind"], "stopped")
+        self.assertIn("switched off", end["reason"])
+
+    def test_resume_file_keeps_layer_numbers(self):
+        src = part(10)
+        text, info = resume_gcode(src, 6)
+        self.assertEqual(info["layer"], 6)
+        self.assertAlmostEqual(info["z"], 1.3)
+        head = text.split(";LAYER_CHANGE")[0]
+        self.assertLess(head.index("G28 X0 Y0"), head.index("G28 Z0"))
+        self.assertIn("G1 Z6.30", head)                  # up above the part before moving over it
+        self.assertEqual(jobs.layer_table(text, 6)[0]["layer"], 6)
+        self.assertEqual(text.count(";LAYER_CHANGE"), 5)
+
+    def test_resume_refuses_a_part_in_the_home_corner(self):
+        with self.assertRaises(ValueError):
+            resume_gcode(part(4).replace("X70 Y20", "X2 Y2").replace("X80 Y20", "X5 Y5"), 2)
+
+    def test_error_words(self):
+        self.assertEqual(describe_errors("1073742344"), ["cartridge chip can't be written (0007)"])
+        self.assertEqual(describe_errors("536871432"), ["cartridge chip can't be written (0007)"])
+        self.assertEqual(describe_errors("0"), [])
+        self.assertIn("off and on", error_advice("12345"))
+
+
+if __name__ == "__main__":
+    unittest.main()

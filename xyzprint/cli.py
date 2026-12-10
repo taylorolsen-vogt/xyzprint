@@ -6,6 +6,8 @@
   python3 -m xyzprint slice FILE.stl [-o OUT.gcode] [--brim MM] [--supports]
   python3 -m xyzprint convert FILE.gcode [-o OUT.3w]      G-code -> .3w (no printer needed)
   python3 -m xyzprint decode FILE.3w [-o OUT.gcode]       .3w -> G-code (to check a file)
+  python3 -m xyzprint resume-from FILE.gcode (--layer N | --z MM) [-o OUT.gcode]
+                                              finish a stopped print: G-code from that layer on
   python3 -m xyzprint cancel | pause | resume | home | load | unload | cleared
   python3 -m xyzprint ui                      the browser app (http://127.0.0.1:8772)
   python3 -m xyzprint ports                   list USB serial ports
@@ -60,6 +62,11 @@ def main(argv=None):
         p = sub.add_parser(name)
         p.add_argument("file")
         p.add_argument("-o", "--output")
+    r = sub.add_parser("resume-from")
+    r.add_argument("file")
+    r.add_argument("--layer", type=int)
+    r.add_argument("--z", type=float, help="height of the part now (mm): resumes at the nearest layer")
+    r.add_argument("-o", "--output")
     for name in ("cancel", "pause", "resume", "home", "load", "unload", "cleared"):
         sub.add_parser(name)
     u = sub.add_parser("ui")
@@ -80,6 +87,12 @@ def main(argv=None):
         elif a.cmd == "decode":
             text, info = threew.decode(open(a.file, "rb").read())
             out = a.output or os.path.splitext(a.file)[0] + ".decoded.gcode"
+            open(out, "w").write(text)
+            print(out, json.dumps(info))
+        elif a.cmd == "resume-from":
+            from .resume import resume_gcode
+            text, info = resume_gcode(open(a.file, errors="replace").read(), a.layer, a.z)
+            out = a.output or "%s.from-layer-%d.gcode" % (os.path.splitext(a.file)[0], info["layer"])
             open(out, "w").write(text)
             print(out, json.dumps(info))
         elif a.cmd == "ui":

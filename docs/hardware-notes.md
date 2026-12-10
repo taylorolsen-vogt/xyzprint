@@ -34,8 +34,25 @@ ending with `$`. Idle is state 9511.
 ## Errors
 - The status line `e:` carries error numbers like `1073742344` (= `0x40000208`); the low 16 bits name the error
   (table in `printer.py`, from miniMover's notes). `e:0` means none.
+- Commands answer `ok`, or `E0` / `E1` when the printer refuses. It never says why (miniMover's notes don't either).
+  On 12/10 `E0` came back for *resume* while the printer was not paused (stuck on an error).
 - 12/10, part 4 of a run of small prints: the print **froze at 74%** with `e:1073742344` = cartridge chip write
   error (XYZ code 0007). The printer kept reporting state 9505 "printing" with the nozzle held at 200 °C, but progress
   stopped and the time left kept growing. `print[pause]` answered `ok` without changing the state; `print[resume]`
   answered `E0` (refused). The printer writes the filament left to the cartridge chip as it prints; when that write
   fails it stops. The cartridge read 17.1 m left at the time.
+- Switching the printer off and on cleared the error (`e:0`, state 9511 idle) and kept the part on the bed.
+
+## Resuming a stopped print
+- 12/10: the stuck rail was finished from layer 21 with `python3 -m xyzprint resume-from` (see `resume.py`): home X and
+  Y first (the nozzle goes to the X0 edge, away from the part), then Z there, up 5 mm above the part, heat, prime,
+  over the part, down to the layer, carry on. Before it runs our file the printer heats to 210 °C and taps the bed at
+  the front-left edge on its own.
+- What the printer's percent measures: on the frozen print, 74% matched the share of filament extruded *counting
+  every un-retract* at the layer it stopped on (73.8%). Not bytes (51%), not commands (52%), not net filament (85%).
+  One print so far; `jobs/` records every print's status so later prints can confirm it.
+
+## Filament
+- Our cartridge is refilled by hand from other spools, so the chip's "filament left" means nothing: the app no longer
+  shows it. The chip still counts down, and at zero the printer stops with "cartridge empty (0029)": the safety net
+  treats that like any other stop.

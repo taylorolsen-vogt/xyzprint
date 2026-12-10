@@ -4,3 +4,4 @@ __pycache__/
 imports/
 models/
 config.json
+jobs/

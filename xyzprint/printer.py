@@ -28,40 +28,59 @@ STATES = {
 
 
 # The status line "e:" holds error numbers like 1073742344 (0x40000208); the low 16 bits name the error.
-# Meanings from miniMover's notes; the 4-digit number in brackets is the code XYZ's manuals use.
+# Meanings from miniMover's notes (the 4-digit number is the code XYZ's manuals use). The ones for parts a
+# mini w+ doesn't have (heated bed, doors, scanner) are left out and show as a number.
+# code: (what it means, what to do)
+OFF_ON = "Switch the printer off and on, then resume from the saved layer."
 ERRORS = {
-    0x0101: "nozzle can't reach its temperature (0011)",
-    0x0103: "nozzle temperature out of control (0014)",
-    0x0105: "internal storage error (0040)",
-    0x0108: "X axis can't move or its endstop is bad (0030)",
-    0x0109: "Y axis can't move or its endstop is bad (0031)",
-    0x010A: "Z axis can't move or its endstop is bad (0032)",
-    0x010B: "memory error (0050)",
-    0x010D: "internal communication error: switch the printer off and on (0051)",
-    0x010E: "extruder storage error (0052)",
-    0x0201: "connection error between computer and printer (0201)",
-    0x0203: "filament jam",
-    0x0205: "wrong filament",
-    0x0206: "no cartridge installed (0028)",
-    0x0207: "cartridge empty (0029)",
-    0x0208: "cartridge chip can't be written: reseat the cartridge (0007)",
-    0x0209: "cartridge chip can't be read: reseat the cartridge (0008)",
-    0x0403: "filament low",
-    0x0404: "filament low or out",
-    0x0405: "filament out",
+    0x001B: ("printer busy", "Wait for it to finish what it is doing."),
+    0x0101: ("nozzle can't reach its temperature (0011)", "Switch off; check the nozzle heater cable. " + OFF_ON),
+    0x0103: ("nozzle temperature out of control (0014)", "Switch off; check the nozzle heater cable. " + OFF_ON),
+    0x0105: ("internal storage error (0040)", OFF_ON),
+    0x0108: ("X axis can't move or its endstop is bad (0030)", "Check nothing blocks the head. " + OFF_ON),
+    0x0109: ("Y axis can't move or its endstop is bad (0031)", "Check nothing blocks the bed. " + OFF_ON),
+    0x010A: ("Z axis can't move or its endstop is bad (0032)", "Check nothing blocks the Z axis. " + OFF_ON),
+    0x010B: ("memory error (0050)", OFF_ON),
+    0x010D: ("internal communication error (0051)", OFF_ON),
+    0x010E: ("extruder storage error (0052)", "Reseat the extruder's cable. " + OFF_ON),
+    0x010F: ("nozzle not recognised (0054)", "Reseat the nozzle. " + OFF_ON),
+    0x0201: ("connection error between computer and printer (0201)", "Check the USB cable. " + OFF_ON),
+    0x0202: ("firmware update error", "Switch the printer off and on."),
+    0x0203: ("filament jam", "Clear the jam (unload, cut the end, load), then resume from the saved layer."),
+    0x0205: ("wrong filament", "The cartridge chip reports a filament this printer won't use."),
+    0x0206: ("no cartridge (0028)", "Seat the cartridge. " + OFF_ON),
+    0x0207: ("cartridge empty by its chip (0029)", "The chip's count ran out; the filament itself may not have."),
+    0x0208: ("cartridge chip can't be written (0007)", "Reseat the cartridge. " + OFF_ON),
+    0x0209: ("cartridge chip can't be read (0008)", "Reseat the cartridge. " + OFF_ON),
+    0x020C: ("internal storage error (0040)", OFF_ON),
+    0x020D: ("file version not supported", "Re-slice and send the file again."),
+    0x020F: ("no filament installed", "Load filament, then resume from the saved layer."),
+    0x0403: ("filament low (by the chip)", "Nothing to do yet."),
+    0x0404: ("filament low or out (by the chip)", "Check the filament, then resume from the saved layer."),
+    0x0405: ("filament out (by the chip)", "Check the filament, then resume from the saved layer."),
 }
+
+
+def _codes(field):
+    for part in str(field).split(","):
+        part = part.strip()
+        if part.isdigit() and int(part):
+            yield int(part) & 0xFFFF
 
 
 def describe_errors(field):
     """'1073742344' or '1073742342,1073742345' -> list of plain-language errors ([] when none)."""
-    out = []
-    for part in str(field).split(","):
-        part = part.strip()
-        if not part.isdigit() or int(part) == 0:
-            continue
-        low = int(part) & 0xFFFF
-        out.append(ERRORS.get(low, "printer error 0x%04X" % low))
-    return out
+    return [ERRORS[c][0] if c in ERRORS else "printer error 0x%04X" % c for c in _codes(field)]
+
+
+def error_advice(field):
+    """What to do about the errors in the field (one line)."""
+    tips = []
+    for c in _codes(field):
+        tip = ERRORS[c][1] if c in ERRORS else OFF_ON
+        if tip not in tips:
+            tips.append(tip)
+    return " ".join(tips) or OFF_ON
 
 
 def find_ports():

@@ -59,6 +59,20 @@ python3 -m xyzprint ui                           # the app's page in a browser: 
 python3 -m unittest discover -s tests -v         # tests (include a fake printer on a virtual serial port)
 ```
 
+## Safety net
+
+Every print gets a black box in `~/xyzprint/jobs/`: the G-code that was sent and the printer's status every few
+seconds. While the app is open (window or not) it watches the print and shows roughly which layer it is on. If the
+print stops (a printer error, a stall where the percent stops moving, the printer ending the job early, or a power
+cut) it saves the layer it got to and tells you what happened and what to do, with a Mac notification. Add
+`"alert_imessage": "<your phone number or Apple ID>"` to `~/xyzprint/config.json` to get the alert as an iMessage too.
+
+Then **Resume from layer** finishes the part where it is on the bed: the printer homes at the edge, away from the
+part, and carries on from that layer. Check the layer first (measure the part: each layer is 0.2 mm) and watch the
+start. The command-line version: `python3 -m xyzprint resume-from part.gcode --layer 21`.
+
+The layer shown is an estimate from the printer's percent (see `docs/hardware-notes.md`).
+
 ## How it works
 
 | File | What |
@@ -66,6 +80,8 @@ python3 -m unittest discover -s tests -v         # tests (include a fake printer
 | `xyzprint/threew.py` | G-code ↔ `.3w`: header AES-128-CBC, body AES-256-ECB, CRC-32, body at byte 8192 |
 | `xyzprint/printer.py` | USB protocol: `XYZv3/query=a`, `XYZv3/upload=…` + 8 KB blocks, actions |
 | `xyzprint/slicer.py`, `profiles/` | PrusaSlicer command line + the mini w+ profile |
+| `xyzprint/jobs.py` | the safety net: black box per print, where it is, stall/error watch, alerts |
+| `xyzprint/resume.py` | G-code that finishes a stopped print from a given layer |
 | `xyzprint/mesh.py` | rotate / scale an STL before slicing, so the plate view is what prints |
 | `xyzprint/web.py`, `xyzprint/ui/index.html` | the app's local server and page (three.js) |
 | `desktop/` | the Mac app: a native window onto the local server (`build.sh`) |
