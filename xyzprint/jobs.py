@@ -10,9 +10,11 @@ The watcher reads each status and decides whether the print is going, finished o
 stopped when the printer reports an error, a fatal state, a job that ends early, or a stall (it says "printing"
 but its percent stops moving). Then it saves the layer to resume from and sends an alert.
 
-Where the print is: the printer only reports a percent. On the 12/10 print that froze, the last percent (74)
-matched the share of extruded filament (counting each un-retract) at the layer where it stopped: 73.8%. That is
-one print, so treat the layer as an estimate and check the part before resuming.
+Where the print is: the printer only reports a percent (and minutes). On 12/10 two prints fit one rule: the
+percent is the filament fed so far (net of retractions) over the total in the .3w header. The print that froze
+said 74%, which is the start of layer 19 by this rule (74.2%); the resumed print, whose header still carried the
+whole part's total, finished just after showing 13% (the rule says 15.5% at the end). Two prints, and the
+printer's percent moves in jumps, so the layer is an estimate: check the part before resuming.
 """
 import json
 import os
@@ -34,15 +36,22 @@ DONE_PCT = 97
 
 
 # ── where the print is ──
+def header_filament(gcode_text):
+    """The total filament (mm) the .3w header will carry: PrusaSlicer's "filament used [mm]" (see threew.py)."""
+    m = re.search(r"filament used \[mm\] = ([\d.]+)", gcode_text) or re.search(r"total_filament = ([\d.]+)", gcode_text)
+    return float(m.group(1)) if m else None
+
+
 def layer_table(gcode_text, first_layer=1):
-    """[{layer, z, pct}] for each ;LAYER_CHANGE: pct = share of extruded filament (counting un-retracts) at the
-    start of that layer. Layers are numbered from first_layer (a resumed file starts part-way up)."""
-    rows, last, gross, n = [], 0.0, 0.0, first_layer - 1
+    """[{layer, z, pct}] for each ;LAYER_CHANGE: pct = filament fed so far (net of retractions) as a share of the
+    header's total, which is what the printer's percent appears to be (see the module notes). Layers are
+    numbered from first_layer (a resumed file starts part-way up; its header total is still the whole part's)."""
+    rows, last, net, n = [], 0.0, 0.0, first_layer - 1
     pending = None
     for line in gcode_text.splitlines():
         if line.startswith(";LAYER_CHANGE"):
             n += 1
-            pending = {"layer": n, "z": None, "e": gross}
+            pending = {"layer": n, "z": None, "e": net}
             rows.append(pending)
             continue
         if pending is not None and pending["z"] is None and line.startswith(";Z:"):
@@ -56,10 +65,9 @@ def layer_table(gcode_text, first_layer=1):
             last = float(m.group(1))
         elif code.startswith(("G0", "G1")):
             e = float(m.group(1))
-            if e > last:
-                gross += e - last
+            net += e - last
             last = e
-    total = gross or 1.0
+    total = header_filament(gcode_text) or net or 1.0
     return [{"layer": r["layer"], "z": r["z"], "pct": round(100.0 * r["e"] / total, 2)} for r in rows]
 
 
@@ -263,7 +271,9 @@ class Watch:
                     if pct != self.last_pct:
                         self.last_change = t
                     self.last_pct = pct
-                    self.position = layer_at(job.info["layers"], pct) or self.position
+                    # the percent is a whole number (74 means 74.0-74.99): take the latest layer it could be on,
+                    # since resuming one layer high (a 0.2 mm gap) is safer than one low (nozzle into plastic)
+                    self.position = layer_at(job.info["layers"], pct + 0.99) or self.position
                 elif pct == self.last_pct and t - self.last_change > self._stall_limit_s():
                     return self._end("stopped", "Stalled: the printer says printing but has been stuck at %d%% for "
                                      "%d minutes" % (pct, (t - self.last_change) // 60),

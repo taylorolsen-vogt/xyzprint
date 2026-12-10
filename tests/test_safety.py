@@ -13,13 +13,14 @@ from xyzprint.resume import resume_gcode  # noqa: E402
 
 
 def part(layers=10, per_layer=10.0):
-    """A small sliced-looking part: each layer extrudes per_layer mm, with a retract/un-retract between layers."""
+    """A small sliced-looking part: each layer feeds per_layer mm (net), un-retracting at the start and
+    retracting at the end the way PrusaSlicer does."""
     out = ["; test part", "M104 S205", "G28", "G92 E0"]
     for n in range(layers):
         z = 0.3 + 0.2 * n
-        out += [";LAYER_CHANGE", ";Z:%.1f" % z, ";HEIGHT:0.2", "G1 E-1 F1800", "G92 E0", "G1 Z%.1f" % z,
+        out += [";LAYER_CHANGE", ";Z:%.1f" % z, ";HEIGHT:0.2", "G92 E0", "G1 Z%.1f" % z,
                 "G1 X70 Y20 F3000", "G1 E1 F1800", "G1 X80 Y20 E%.3f" % (1 + per_layer / 2),
-                "G1 X80 Y130 E%.3f" % (1 + per_layer)]
+                "G1 X80 Y130 E%.3f" % (1 + per_layer), "G1 E%.3f F1800" % per_layer]   # retract 1 mm
     return "\n".join(out) + "\n"
 
 
@@ -52,11 +53,14 @@ class Safety(unittest.TestCase):
         self.clock.t += dt
         return w.update({"state_code": code, "state": "x", "progress_pct": pct, "error": err})
 
-    def test_layer_table_counts_unretracts(self):
+    def test_layer_table_is_net_filament_over_header_total(self):
         t = jobs.layer_table(part(10))
         self.assertEqual([r["layer"] for r in t], list(range(1, 11)))
         self.assertEqual(t[0]["pct"], 0)
         self.assertAlmostEqual(t[5]["pct"], 50, delta=1)
+        # a header total twice the file's filament (a resumed file keeps the whole part's total) halves the percents
+        t2 = jobs.layer_table(part(10) + "; filament used [mm] = 200\n")
+        self.assertAlmostEqual(t2[5]["pct"], 25, delta=1)
         self.assertEqual(jobs.layer_at(t, 52)["layer"], 6)
         self.assertEqual(jobs.layer_table(part(3), first_layer=21)[0]["layer"], 21)
 
