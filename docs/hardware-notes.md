@@ -95,3 +95,9 @@ ending with `$`. Idle is state 9511.
 - Our cartridge is refilled by hand from other spools, so the chip's "filament left" means nothing: the app no longer
   shows it. The chip still counts down, and at zero the printer stops with "cartridge empty (0029)": the safety net
   treats that like any other stop.
+
+## Cooling and layer bonding
+- 12/10: a 120 x 12 x 8 mm rail (PLA, 200 °C, fan 100% from layer 2) split between layers about 1 mm above the bed
+  and the top layers curled up at the end; the bottom stayed stuck to the tape. ~1 mm is where the 4 solid bottom
+  layers end and the 20% sparse infill begins (the weakest bond). Profile changed to 210 °C, fan off for the first
+  3 layers, then 35% (up to 100% only on layers faster than 30 s, and bridges). Result: next print.
