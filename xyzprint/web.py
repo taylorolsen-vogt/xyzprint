@@ -293,6 +293,9 @@ def serve(folder, port_number=8772, usb_port=None):
                 if cmd == "pause" and code is not None and code not in jobs.PRINTING:
                     return self._json({"error": "Nothing to pause: the printer is '%s'." %
                                        STATUS["printer"].get("state")}, 409)
+                if cmd == "cleared" and code == 9511:
+                    log("cleared: already idle, nothing to send")
+                    return self._json({"ok": True})
                 if cmd == "cancel":
                     WATCH.cancelled_by_user()
                 try:
