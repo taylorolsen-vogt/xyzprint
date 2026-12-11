@@ -18,6 +18,7 @@
   .btn:hover { border-color:#c3c9d2; }
   .btn.primary { background:var(--blue); border-color:var(--blue); color:#fff; font-weight:600; padding:8px 22px; }
   .btn:disabled { opacity:.45; cursor:default; }
+  #slice.on { border-color:var(--blue); color:var(--blue); box-shadow:0 0 0 1px var(--blue); font-weight:600; }
   main { position:absolute; top:52px; bottom:0; left:0; right:0; display:grid; grid-template-columns:270px 1fr 290px; }
   aside { background:#fff; overflow:auto; }
   aside.left { border-right:1px solid var(--line); }
@@ -35,6 +36,11 @@
   .files .acts button.del:hover { color:var(--red); }
   .files div.gone { opacity:.5; cursor:default; }
   #history div span:first-child { overflow:hidden; text-overflow:ellipsis; }
+  #history .tick { color:var(--green); font-weight:700; margin-right:6px; }
+  .files span.now { color:var(--blue); font-weight:600; white-space:nowrap; }
+  .files div.just { animation:just 6s ease-out; }
+  @keyframes just { 0%,40% { background:#dff3e6; } 100% { background:transparent; } }
+  .moved { background:#dff3e6; color:#1d5c37; border-radius:6px; padding:6px 8px; margin-bottom:8px; display:none; }
   .drop { border:1.5px dashed #c8ced8; border-radius:8px; padding:12px; text-align:center; color:var(--mute); margin-top:10px; }
   label.row { display:flex; justify-content:space-between; align-items:center; margin:6px 0; }
   input[type=number] { width:64px; padding:3px 6px; border:1px solid var(--line); border-radius:5px; font:inherit; }
@@ -87,9 +93,11 @@
       <div class="muted" id="noFiles" style="display:none;padding:6px 8px">Nothing left to print.</div>
       <div class="drop" id="drop">Drop an .stl here or <a href="#" id="open">open a file…</a><input type="file" id="fileIn" accept=".stl,.gcode,.3w" hidden></div>
     </section>
-    <section id="histSec" style="display:none">
+    <section id="histSec">
       <h3>History</h3>
+      <div class="moved" id="moved"></div>
       <div class="files" id="history"></div>
+      <div class="muted" id="noHist" style="padding:6px 8px">Finished prints move here.</div>
     </section>
     <section>
       <h3>Print settings</h3>
@@ -288,6 +296,7 @@ $('layer').oninput = e => showLayer(+e.target.value);
 let mode = 'model';
 function setMode(m) {
   mode = m; $('tabModel').classList.toggle('on', m === 'model'); $('tabPreview').classList.toggle('on', m === 'preview');
+  $('slice').classList.toggle('on', m === 'preview');   // Slice is an on/off switch for the sliced view
   if (model) model.visible = m === 'model';
   if (preview) preview.visible = m === 'preview';
   $('tools').style.display = m === 'model' ? 'flex' : 'none';
@@ -305,15 +314,17 @@ async function loadFiles(selectPath) {
   $('folder').textContent = d.folder;
   $('slicerInfo').textContent = d.slicer ? 'Slicer: PrusaSlicer' : 'PrusaSlicer is not installed: STL files can be viewed but not sliced.';
   const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-  $('files').innerHTML = d.files.map(f => `<div data-path="${esc(f.path)}"><span>${esc(f.name)}</span><span class="k">${f.size_kb} KB</span>
+  const printing = lastWatch && lastWatch.model;   // the part on the printer right now
+  $('files').innerHTML = d.files.map(f => `<div data-path="${esc(f.path)}"><span>${esc(f.name)}</span>${f.path === printing ? '<span class="now">printing</span>' : `<span class="k">${f.size_kb} KB</span>`}
     <span class="acts"><button data-act="done" title="Printed: move to History">✓</button><button class="del" data-act="delete" title="Delete">✕</button></span></div>`).join('');
   $('noFiles').style.display = d.files.length ? 'none' : 'block';
   const when = t => { const [day, hm] = t.split(' '), [, m, dd] = day.split('-'); return `${+m}/${+dd} ${hm.slice(0, 5)}`; };
-  $('history').innerHTML = d.history.map(f => `<div data-path="${esc(f.path)}" class="${f.missing ? 'gone' : ''}"
+  $('history').innerHTML = d.history.map(f => `<div data-path="${esc(f.path)}" class="${f.missing ? 'gone' : ''}${f.path === justDone ? ' just' : ''}"
     title="${f.how === 'printed' ? 'Printed' : 'Marked printed'} ${when(f.done_at)}${f.missing ? ' (file no longer there)' : ''}">
-    <span>${esc(f.name)}</span><span class="k">${when(f.done_at)}</span>
+    <span><span class="tick">✓</span>${esc(f.name)}</span><span class="k">${when(f.done_at)}</span>
     <span class="acts"><button data-act="again" title="Print again: back to Up next">↺</button><button class="del" data-act="delete" title="Delete">✕</button></span></div>`).join('');
-  $('histSec').style.display = d.history.length ? 'block' : 'none';
+  $('noHist').style.display = d.history.length ? 'none' : 'block';
+  justDone = null;
   const rows = [[$('files'), d.files], [$('history'), d.history]];
   for (const [box, list] of rows) box.querySelectorAll(':scope > div').forEach((el, i) => {
     el.onclick = () => { if (!list[i].missing) pick(list[i]); };
@@ -350,11 +361,12 @@ for (const el of [document.body]) {
 const job = () => ({ path: current.path, transform: transform(), brim: +$('brim').value, supports: $('supports').checked });
 let waitingSlice = false;
 $('slice').onclick = async () => {
+  if (mode === 'preview') return setMode('model');      // on → off: back to the model
   if (!current) return;
   if (!fitsNow) return alert('Too big for the 150 mm build volume. Rotate or scale it down first.');
   const r = await api('/api/slice', { method: 'POST', body: JSON.stringify(job()) });
   if (r.error) return alert(r.error);
-  waitingSlice = true; $('msg').textContent = 'Slicing…'; tick();
+  waitingSlice = true; clearPreview(); setMode('preview'); $('msg').textContent = 'Slicing…'; tick();
 };
 $('print').onclick = async () => {
   if (!current) return;
@@ -414,8 +426,22 @@ async function tick() {
     $('stopDo').textContent = S.end.advice || '';
     $('resLayer').max = S.layers.length; $('resLayer').value = S.end.layer || 1; resZ();
   }
-  if (lastWatch && !W) loadFiles(current && current.path);   // a print just ended: it may have moved to History
+  if (S) {   // the printer can stay stuck after an error until it's switched off and on
+    $('stopDo').innerHTML = S.holding ? `<b class="bad">SWITCH THE PRINTER OFF AND ON FIRST.</b> ${S.holding}` : (S.end.advice || '');
+    $('resGo').disabled = !!S.holding;
+  }
+  const was = lastWatch;
   lastWatch = W;
+  if (!!was !== !!W) {   // a print started or ended: the lists change (printing tag; finished parts move to History)
+    const end = was && !W && (await api('/api/files')).history.find(f => f.path === was.model);
+    if (end) {
+      justDone = end.path;
+      $('moved').textContent = `✓ ${end.name} finished. Moved from Up next to History.`;
+      $('moved').style.display = 'block'; clearTimeout(movedTimer);
+      movedTimer = setTimeout(() => { $('moved').style.display = 'none'; }, 30000);
+    }
+    loadFiles(current && current.path);
+  }
   $('job').innerHTML = J.file ? `<b>${J.file}</b><br>${J.error ? '<span class="bad">' + J.error + '</span>' : J.step}` : 'none';
   $('jobPct').style.width = (J.step === 'uploading' ? J.pct : 0) + '%';
   $('log').textContent = J.log.slice(-60).join('\n'); $('log').scrollTop = 1e9;
@@ -426,7 +452,7 @@ async function tick() {
     if (!J.error) buildPreview(await (await fetch('/api/gcode')).text()); else $('msg').textContent = 'Slicing failed: ' + J.error;
   }
 }
-let stopShown = null, stopLayers = [], lastWatch = null;
+let stopShown = null, stopLayers = [], lastWatch = null, justDone = null, movedTimer = null;
 function resZ() { const r = stopLayers.find(l => l.layer === +$('resLayer').value); $('resZ').textContent = r ? `starts at ${r.z.toFixed(1)} mm` : ''; }
 $('resLayer').oninput = resZ;
 $('resGo').onclick = async () => {

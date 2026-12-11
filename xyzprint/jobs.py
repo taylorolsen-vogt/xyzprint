@@ -42,16 +42,13 @@ def header_filament(gcode_text):
     return float(m.group(1)) if m else None
 
 
-def layer_table(gcode_text, first_layer=1):
-    """[{layer, z, pct}] for each ;LAYER_CHANGE: pct = filament fed so far (net of retractions) as a share of the
-    header's total, which is what the printer's percent appears to be (see the module notes). Layers are
-    numbered from first_layer (a resumed file starts part-way up; its header total is still the whole part's)."""
-    rows, last, net, n = [], 0.0, 0.0, first_layer - 1
+def _net_filament(gcode_text):
+    """([(layer number index, z, net mm fed when the layer starts)], net mm fed by the end of the file)."""
+    rows, last, net = [], 0.0, 0.0
     pending = None
     for line in gcode_text.splitlines():
         if line.startswith(";LAYER_CHANGE"):
-            n += 1
-            pending = {"layer": n, "z": None, "e": net}
+            pending = {"z": None, "e": net}
             rows.append(pending)
             continue
         if pending is not None and pending["z"] is None and line.startswith(";Z:"):
@@ -67,8 +64,24 @@ def layer_table(gcode_text, first_layer=1):
             e = float(m.group(1))
             net += e - last
             last = e
+    return rows, net
+
+
+def layer_table(gcode_text, first_layer=1):
+    """[{layer, z, pct}] for each ;LAYER_CHANGE: pct = filament fed so far (net of retractions) as a share of the
+    header's total, which is what the printer's percent appears to be (see the module notes). Layers are
+    numbered from first_layer (a resumed file starts part-way up; its header total is still the whole part's)."""
+    rows, net = _net_filament(gcode_text)
     total = header_filament(gcode_text) or net or 1.0
-    return [{"layer": r["layer"], "z": r["z"], "pct": round(100.0 * r["e"] / total, 2)} for r in rows]
+    return [{"layer": first_layer + i, "z": r["z"], "pct": round(100.0 * r["e"] / total, 2)} for i, r in enumerate(rows)]
+
+
+def end_pct(gcode_text):
+    """The percent the printer shows when it reaches the end of this file: about 100 for a whole print, but only the
+    remaining share for a resumed one (its header still carries the whole part's filament)."""
+    _, net = _net_filament(gcode_text)
+    total = header_filament(gcode_text) or net or 1.0
+    return min(100.0, round(100.0 * net / total, 2))
 
 
 def layer_at(table, pct):
@@ -144,7 +157,7 @@ class Job:
         _write(os.path.join(folder, "source.gcode"), source_text or gcode_text)
         info = {"name": name, "started": time.strftime("%Y-%m-%d %H:%M:%S"), "first_layer": first_layer,
                 "layers": layer_table(gcode_text, first_layer), "parent": parent, "end": None,
-                "model": model}
+                "model": model, "end_pct": end_pct(gcode_text)}
         info["total_layers"] = len(layer_table(source_text or gcode_text))
         _write(os.path.join(folder, "job.json"), json.dumps(info, indent=1))
         _write(CURRENT, json.dumps({"folder": folder}))
@@ -178,7 +191,8 @@ class Job:
     def summary(self):
         i = self.info
         return {"name": i["name"], "started": i["started"], "first_layer": i["first_layer"],
-                "total_layers": i.get("total_layers"), "end": i.get("end"), "folder": self.folder}
+                "total_layers": i.get("total_layers"), "end": i.get("end"), "folder": self.folder,
+                "model": i.get("model")}
 
 
 # ── the watcher ──
@@ -214,6 +228,19 @@ class Watch:
             return 1200                 # the first percent can take a while (heating, a big first layer)
         per_pct = (self.last_change - self.started_at) / self.last_pct
         return max(300, 3 * per_pct)
+
+    def _done_pct(self):
+        """At or past this percent the printer has fed (nearly) the whole file: the print is done."""
+        job = self.job
+        if job.info.get("end_pct") is None:
+            try:
+                with open(os.path.join(job.folder, "print.gcode"), errors="replace") as f:
+                    job.info["end_pct"] = end_pct(f.read())
+            except OSError:
+                return DONE_PCT
+        # 3 points of slack: the percent moves in jumps, and the last one shown can fall short of the end
+        # (12/10: the rail resume ended showing 13% for a file that ends at 15.5%; the pan resume 25% for 25.7%)
+        return min(DONE_PCT, job.info["end_pct"] - 3)
 
     def _end(self, kind, reason=None, advice=None):
         job = self.job
@@ -284,7 +311,7 @@ class Watch:
             if self.seen_printing and (code in ENDED + CANCELLED or code == IDLE):
                 if self.user_cancelled and code in CANCELLED + (IDLE,):
                     return self._end("cancelled")
-                if (self.last_pct or 0) >= DONE_PCT and code != 9602:
+                if (self.last_pct or 0) >= self._done_pct() and code != 9602:
                     return self._end("finished")
                 if code == IDLE and was_silent:
                     why = "The printer was switched off or restarted during the print"

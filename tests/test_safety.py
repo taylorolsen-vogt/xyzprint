@@ -135,6 +135,36 @@ class Safety(unittest.TestCase):
         self.assertEqual(jobs.layer_table(text, 6)[0]["layer"], 6)
         self.assertEqual(text.count(";LAYER_CHANGE"), 5)
 
+    def test_resumed_print_finishes_at_its_own_end_percent(self):
+        # 12/10: the 02_pan_r resume (layers 21-24) ended at 25%, because the header still carries the whole part's
+        # filament; the printer then went quiet and came back idle. That's a finished print, not a stopped one.
+        src = part(10) + "; filament used [mm] = 100.0\n"   # PrusaSlicer writes it at the end
+        text, _ = resume_gcode(src, 8)
+        self.assertAlmostEqual(jobs.end_pct(text), 33, delta=1)   # 3 layers of 10 mm + the 3 mm prime, of 100
+        job = jobs.Job.create("rail.from-layer-8.gcode", text, src, 8, model="/models/rail.stl")
+        w = jobs.Watch(job, now=self.clock)
+        for pct in (0, 10, 20, 31):     # ends at 33: the last percent shown can fall a little short
+            self.feed(w, 9505, pct)
+        self.clock.t += 20
+        w.update(None)
+        end = self.feed(w, 9511, 0)
+        self.assertEqual(end["kind"], "finished")
+        self.assertEqual(end["model"], "/models/rail.stl")
+
+    def test_resumed_print_stopping_early_is_still_stopped(self):
+        src = part(10) + "; filament used [mm] = 100.0\n"   # PrusaSlicer writes it at the end
+        text, _ = resume_gcode(src, 8)
+        w = jobs.Watch(jobs.Job.create("r.gcode", text, src, 8), now=self.clock)
+        self.feed(w, 9505, 0)
+        self.feed(w, 9505, 10)
+        end = self.feed(w, 9511, 0)
+        self.assertEqual(end["kind"], "stopped")
+
+    def test_resume_heats_to_the_files_temperature(self):
+        text, _ = resume_gcode(part(6).replace("M104 S205", "M104 S210"), 3)
+        head = text.split(";LAYER_CHANGE")[0]
+        self.assertIn("M109 S210", head)
+
     def test_resume_refuses_a_part_in_the_home_corner(self):
         with self.assertRaises(ValueError):
             resume_gcode(part(4).replace("X70 Y20", "X2 Y2").replace("X80 Y20", "X5 Y5"), 2)

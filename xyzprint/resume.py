@@ -37,8 +37,9 @@ def footprint(gcode_lines):
     return min(xs), max(xs), min(ys), max(ys)
 
 
-def resume_gcode(text, layer=None, z=None, temp=205, clearance=5.0):
-    """G-code that continues `text` from layer number `layer` (1 = first) or from the layer at height `z`."""
+def resume_gcode(text, layer=None, z=None, temp=None, clearance=5.0):
+    """G-code that continues `text` from layer number `layer` (1 = first) or from the layer at height `z`.
+    temp: nozzle °C; by default the last temperature the file set before the cut (what the print was using)."""
     lines = text.splitlines()
     ls = layers(lines)
     if not ls:
@@ -56,10 +57,14 @@ def resume_gcode(text, layer=None, z=None, temp=205, clearance=5.0):
         raise ValueError("the part reaches the X0 Y0 corner, where the nozzle homes: not safe to resume")
 
     # state at the cut: last E, fan, first XY move of the layer
-    e, fan = 0.0, "M107"
+    e, fan, file_temp = 0.0, "M107", None
     for line in lines[:start]:
         code = line.split(";")[0].strip()
-        if code.startswith(("G0", "G1")):
+        if code.startswith(("M104", "M109")):
+            m = re.search(r"\bS(\d+)", code)
+            if m and int(m.group(1)) > 0:
+                file_temp = int(m.group(1))
+        elif code.startswith(("G0", "G1")):
             m = EVAL.search(code)
             if m:
                 e = float(m.group(1))
@@ -76,6 +81,7 @@ def resume_gcode(text, layer=None, z=None, temp=205, clearance=5.0):
             first_xy = (float(m.group(1)), float(m.group(2)))
             break
 
+    temp = temp or file_temp or 210
     head = [
         "; xyzprint resume: layer %d of %d (Z %.2f)" % (layer, len(ls), lz),
         "M104 S%d" % temp,

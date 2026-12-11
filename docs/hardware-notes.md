@@ -26,6 +26,9 @@ ending with `$`. Idle is state 9511.
 - The mini w+ has no button to end loading: the software sends `XYZv3/action=load:cancel` when plastic comes out of the
   nozzle (the app's *Done*). If nothing is sent, the printer stops by itself after a few minutes.
 - Unloading works the same way with `unload:new` / `unload:cancel`.
+- Our cartridge is refilled by hand from other spools, so the chip's "filament left" means nothing: the app no longer
+  shows it. The chip still counts down, and at zero the printer stops with "cartridge empty (0029)": the safety net
+  treats that like any other stop.
 
 ## Print time
 - 12/10, 04_rail_right with the 210 °C / gentle-fan profile: PrusaSlicer said 51 min 56 s; upload to "finished" took
@@ -46,6 +49,11 @@ ending with `$`. Idle is state 9511.
   answered `E0` (refused). The printer writes the filament left to the cartridge chip as it prints; when that write
   fails it stops. The cartridge read 17.1 m left at the time.
 - Switching the printer off and on cleared the error (`e:0`, state 9511 idle) and kept the part on the bed.
+- 12/10, 02_pan_r at 76% (layer 21 of 24): **filament jam** (`e:1073742339`, low bits `0x0203`) after a hand
+  filament swap. Same hold as the chip error: state 9505 "printing", but this time the heater went **off** (target 0)
+  and the nozzle cooled. `print[resume]` E0, `print[pause]` ok but no change, a new upload "busy". Off and on cleared
+  it (idle, `e:0`); the layer-21 resume went up about 6 s later and the part finished. The app now says so on the
+  banner and won't try a resume while the printer is holding.
 
 ## Resuming a stopped print
 - 12/10: the stuck rail was finished from layer 21 with `python3 -m xyzprint resume-from` (see `resume.py`): home X and
@@ -61,48 +69,11 @@ ending with `$`. Idle is state 9511.
   (8% to 13% in 30 s), so the app treats the layer as an estimate and leans one layer high.
 - The resumed rail from layer 21 therefore probably started ~0.4 mm above the real top of the base (layers 19-20,
   Z 3.9-4.1, may never have printed).
+- 12/10, 02_pan_r resumed from layer 21: the printer ended at 25%; the rule gives 25.66% for that file. The safety
+  net used to call a print finished only at 97%, so it logged the finished resume as stopped. It now works out each
+  file's own end percent (`end_pct` in `jobs.py`).
+- Resume files now heat to the temperature the sliced file used (they used to default to 205 °C).
 
-## Filament
-- `XYZv3/action=load:new` does **not** answer `ok`: it streams `load:{"stat":"start"}`, `load:{"stat":"heat","extemp":"16"}`,
-  then feeds. The state is 9530 while loading.
-- The printer cannot pull filament up the guide tube: push it by hand until the extruder gears catch it.
-- The mini w+ has no button to end loading: the software sends `XYZv3/action=load:cancel` when plastic comes out of the
-  nozzle (the app's *Done*). If nothing is sent, the printer stops by itself after a few minutes.
-- Unloading works the same way with `unload:new` / `unload:cancel`.
-
-## Print time
-- 12/10, 04_rail_right with the 210 °C / gentle-fan profile: PrusaSlicer said 51 min 56 s; upload to "finished" took
-  63 min 38 s (about 1.23x, including heating and the printer's own bed taps). Printed well.
-
-## Still to check
-- Whether the ~1.23x print-time ratio holds on bigger parts (the profile has no machine acceleration limits set).
-- Z offset adjustment (`XYZv3/config=zoffset:get` / `set[n]`) is not in the app yet.
-
-## Errors
-- The status line `e:` carries error numbers like `1073742344` (= `0x40000208`); the low 16 bits name the error
-  (table in `printer.py`, from miniMover's notes). `e:0` means none.
-- Commands answer `ok`, or `E0` / `E1` when the printer refuses. It never says why (miniMover's notes don't either).
-  On 12/10 `E0` came back for *resume* while the printer was not paused (stuck on an error).
-- 12/10, part 4 of a run of small prints: the print **froze at 74%** with `e:1073742344` = cartridge chip write
-  error (XYZ code 0007). The printer kept reporting state 9505 "printing" with the nozzle held at 200 °C, but progress
-  stopped and the time left kept growing. `print[pause]` answered `ok` without changing the state; `print[resume]`
-  answered `E0` (refused). The printer writes the filament left to the cartridge chip as it prints; when that write
-  fails it stops. The cartridge read 17.1 m left at the time.
-- Switching the printer off and on cleared the error (`e:0`, state 9511 idle) and kept the part on the bed.
-
-## Resuming a stopped print
-- 12/10: the stuck rail was finished from layer 21 with `python3 -m xyzprint resume-from` (see `resume.py`): home X and
-  Y first (the nozzle goes to the X0 edge, away from the part), then Z there, up 5 mm above the part, heat, prime,
-  over the part, down to the layer, carry on. Before it runs our file the printer heats to 210 °C and taps the bed at
-  the front-left edge on its own.
-- What the printer's percent measures: on the frozen print, 74% matched the share of filament extruded *counting
-  every un-retract* at the layer it stopped on (73.8%). Not bytes (51%), not commands (52%), not net filament (85%).
-  One print so far; `jobs/` records every print's status so later prints can confirm it.
-
-## Filament
-- Our cartridge is refilled by hand from other spools, so the chip's "filament left" means nothing: the app no longer
-  shows it. The chip still counts down, and at zero the printer stops with "cartridge empty (0029)": the safety net
-  treats that like any other stop.
 
 ## Cooling and layer bonding
 - 12/10: a 120 x 12 x 8 mm rail (PLA, 200 °C, fan 100% from layer 2) split between layers about 1 mm above the bed

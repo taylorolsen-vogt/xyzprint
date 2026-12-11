@@ -39,12 +39,12 @@ def _save(d):
     os.replace(tmp, FILE)
 
 
-def mark_done(path, how="printed", job=None):
+def mark_done(path, how="printed", job=None, at=None):
     if not path:
         return
     with _lock:
         d = load()
-        d["done"][path] = {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "how": how, "job": job}
+        d["done"][path] = {"at": at or time.strftime("%Y-%m-%d %H:%M:%S"), "how": how, "job": job}
         _save(d)
 
 

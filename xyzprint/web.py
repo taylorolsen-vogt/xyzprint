@@ -113,6 +113,17 @@ def do_slice(path, transform, brim, supports):
     return out
 
 
+HOLD_TEXT = ("The printer is still holding the stopped print and won't take a new file. Switch the printer off, "
+             "wait 5 seconds, switch it on, and press Resume once it says idle. Leave the part on the bed.")
+
+
+def printer_holding():
+    """After an error the printer can sit in 'printing' (heater off, percent frozen) and refuse everything:
+    resume, pause, new files. Only switching it off and on clears that."""
+    code = (STATUS["printer"] or {}).get("state_code")
+    return code in jobs.PRINTING + (9500, 9501, 9601, 9700)
+
+
 def run_job(kind, path, transform, brim, supports, port, resume=None):
     """resume: {"source": full G-code text, "first_layer": n, "parent": folder} when finishing a stopped print."""
     JOB.update(active=True, kind=kind, file=os.path.basename(path), step="preparing", pct=0, error=None)
@@ -235,8 +246,11 @@ def serve(folder, port_number=8772, usb_port=None):
                     return self._json({"error": "nothing sliced yet"}, 404)
                 self._send(open(g, "rb").read(), "text/plain; charset=utf-8")
             elif u.path == "/api/status":
+                stopped = stopped_view()
+                if stopped:
+                    stopped["holding"] = HOLD_TEXT if printer_holding() else None
                 self._json({"printer": STATUS["printer"], "ports": find_ports(), "job": JOB,
-                            "watch": WATCH.view(), "stopped": stopped_view()})
+                            "watch": WATCH.view(), "stopped": stopped})
             else:
                 self._json({"error": "not found"}, 404)
 
@@ -270,16 +284,20 @@ def serve(folder, port_number=8772, usb_port=None):
                     return self._json({"error": "no stopped print to resume"}, 400)
                 if JOB["active"]:
                     return self._json({"error": "busy: " + JOB["step"]}, 409)
+                if printer_holding():
+                    return self._json({"error": HOLD_TEXT}, 409)
                 try:
                     source = j.source()
                     text, info = resume_gcode(source, int(body.get("layer")))
                 except (ValueError, TypeError) as e:
                     return self._json({"error": str(e)}, 400)
                 base = re.sub(r"\.from-layer-\d+$", "", os.path.splitext(j.info["name"])[0])
-                p = os.path.join(IMPORTS, "%s.from-layer-%d.gcode" % (base, info["layer"]))
+                # kept with the stopped print's record, not in imports (it isn't a part to print, so not in Up next)
+                p = os.path.join(j.folder, "%s.from-layer-%d.gcode" % (base, info["layer"]))
                 open(p, "w").write(text)
                 log("resume %s from layer %d (%.2f mm)" % (base, info["layer"], info["z"]))
-                jobs.dismiss(j)
+                # no dismiss here: once the file is on the printer the new job is the latest and the banner goes;
+                # if the upload fails the banner stays, so you can try again
                 threading.Thread(target=run_job, args=("print", p, {}, 0.0, False, usb_port),
                                  kwargs={"resume": {"source": source, "first_layer": info["layer"],
                                                     "parent": j.folder, "model": j.info.get("model")}},
