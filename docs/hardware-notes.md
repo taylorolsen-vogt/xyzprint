@@ -55,6 +55,9 @@ ending with `$`. Idle is state 9511.
   it (idle, `e:0`); the layer-21 resume went up about 6 s later and the part finished. The app now says so on the
   banner and won't try a resume while the printer is holding.
 
+- 12/11, 06_middle_l at 14% (83 min in): the printer **stopped answering over USB** (port still listed, zero bytes
+  back to `query=a`) while it kept printing from its own memory. The Mac was awake. Cause unknown.
+
 ## Resuming a stopped print
 - 12/10: the stuck rail was finished from layer 21 with `python3 -m xyzprint resume-from` (see `resume.py`): home X and
   Y first (the nozzle goes to the X0 edge, away from the part), then Z there, up 5 mm above the part, heat, prime,
