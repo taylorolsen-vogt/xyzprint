@@ -124,6 +124,43 @@ class Safety(unittest.TestCase):
         self.assertEqual(end["kind"], "stopped")
         self.assertIn("switched off", end["reason"])
 
+    def test_usb_silence_alerts_once_then_every_30_min(self):
+        # 12/11: the printer stopped answering over USB mid-print and the old watcher pinged every 2 minutes
+        w, _ = self.watch()
+        self.feed(w, 9505, 14)
+        for _ in range(60):                   # an hour without an answer, polled every minute
+            self.clock.t += 60
+            w.update(None)
+        titles = [a[0] for a in self.alerts]
+        self.assertEqual(titles[0], "Printer not answering")
+        self.assertLessEqual(len(titles), 3)
+        self.assertIn("DON'T switch the printer off", self.alerts[0][1])
+        self.feed(w, 9505, 30)
+        self.assertEqual(self.alerts[-1][0], "Printer answering again")
+
+    def test_end_unseen_after_long_silence_is_not_a_resume(self):
+        w, _ = self.watch()
+        self.feed(w, 9505, 14)
+        self.clock.t += 8
+        w.update(None)
+        self.clock.t += 3600
+        w.update(None)
+        end = self.feed(w, 9509, 0)
+        self.assertEqual(end["kind"], "unseen")
+        self.assertIsNone(jobs.stopped_job())      # no Resume banner at a layer we know is out of date
+        self.assertEqual(self.alerts[-1][0], "Print ended: check it")
+
+    def test_server_restart_mid_print_keeps_the_job(self):
+        w, job = self.watch()
+        for pct in (0, 10, 40):
+            self.feed(w, 9505, pct)
+        w2 = jobs.Watch(jobs.Job(job.folder), now=self.clock)     # the server restarted
+        self.assertTrue(w2.seen_printing)
+        self.assertEqual(w2.last_pct, 40)
+        for pct in (60, 98):
+            self.feed(w2, 9505, pct)
+        self.assertEqual(self.feed(w2, 9509, 100)["kind"], "finished")
+
     def test_resume_file_keeps_layer_numbers(self):
         src = part(10)
         text, info = resume_gcode(src, 6)

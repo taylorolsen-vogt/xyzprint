@@ -33,6 +33,7 @@ ENDED = (9508, 9509, 9510)
 CANCELLED = (9512, 9602)
 IDLE = 9511
 DONE_PCT = 97
+BLIND_S = 600       # silent longer than this before the end: we can't tell how the print ended
 
 
 # ── where the print is ──
@@ -211,8 +212,30 @@ class Watch:
         self.last_pct, self.last_change, self.started_at = None, self.now(), self.now()
         self.seen_printing = False
         self.silent_since = None
+        self.silent_alerted = None  # when we last told the user the printer isn't answering
         self.errors_at_start = None
         self.position = None        # {layer, z, pct}
+        if job:
+            self._restore(job)
+
+    def _restore(self, job):
+        """After a server restart mid-print: pick up where the black box left off, so the end is still judged right."""
+        try:
+            with open(os.path.join(job.folder, "status.jsonl")) as f:
+                rows = [json.loads(line) for line in f if line.strip()]
+        except (OSError, ValueError):
+            return
+        for r in rows:
+            if r.get("state_code") in PRINTING:
+                self.seen_printing = True
+                if r.get("progress_pct") is not None and (self.last_pct is None or r["progress_pct"] > self.last_pct):
+                    self.last_pct = r["progress_pct"]
+            if self.errors_at_start is None and r.get("state_code") is not None:
+                self.errors_at_start = r.get("error") or "0"
+        if self.last_pct is not None:
+            self.position = layer_at(job.info["layers"], self.last_pct + 0.99) or self.position
+        if rows and rows[-1].get("error_msg"):
+            self.silent_since = self.now()
 
     def start(self, job):
         with self.lock:
@@ -261,6 +284,8 @@ class Watch:
             alert("Print stopped: " + job.info["name"], "%s%s. %s" % (reason, where, advice or ""))
         elif kind == "finished":
             alert("Print finished", job.info["name"])
+        elif kind == "unseen":
+            alert("Print ended: check it", "%s: %s. %s" % (job.info["name"], reason, advice))
         return end
 
     def update(self, st):
@@ -273,12 +298,21 @@ class Watch:
             if st is None or st.get("error_msg"):
                 job.record({"error_msg": (st or {}).get("error_msg", "no answer")})
                 self.silent_since = self.silent_since or t
-                if t - self.silent_since > 120:
-                    self.silent_since = t       # remind at most every 2 minutes
-                    alert("Printer not answering", "%s: the Mac can't see the printer over USB. The print may still "
-                          "be going; check the printer." % job.info["name"])
+                # tell once after 2 minutes, then remind every 30 (not every 2: a long print could ping all night)
+                if t - self.silent_since > 120 and (self.silent_alerted is None or t - self.silent_alerted > 1800):
+                    first = self.silent_alerted is None
+                    self.silent_alerted = t
+                    alert("Printer not answering" if first else "Printer still not answering",
+                          "%s: no answer over USB for %d min. The print runs from the printer's memory and should "
+                          "carry on. DON'T switch the printer off: that ends the print."
+                          % (job.info["name"], (t - self.silent_since) // 60))
                 return None
             was_silent, self.silent_since = self.silent_since, None
+            if self.silent_alerted is not None:
+                self.silent_alerted = None
+                alert("Printer answering again", "%s: the Mac can see the printer again (it was silent %d min)."
+                      % (job.info["name"], (t - was_silent) // 60))
+            blind = was_silent is not None and t - was_silent > BLIND_S
             job.record(st)
             code, pct = st.get("state_code"), st.get("progress_pct")
             err = st.get("error") or "0"
@@ -313,6 +347,11 @@ class Watch:
                     return self._end("cancelled")
                 if (self.last_pct or 0) >= self._done_pct() and code != 9602:
                     return self._end("finished")
+                if blind:
+                    # we didn't see how it ended: it may have finished, or been cancelled or switched off
+                    return self._end("unseen", "The print ended while the printer wasn't answering over USB "
+                                     "(silent %d min)" % ((t - was_silent) // 60),
+                                     "Check the part. If it's complete, press ✓ on it in Up next.")
                 if code == IDLE and was_silent:
                     why = "The printer was switched off or restarted during the print"
                 else:
