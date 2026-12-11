@@ -69,6 +69,9 @@ ending with `$`. Idle is state 9511.
   (8% to 13% in 30 s), so the app treats the layer as an estimate and leans one layer high.
 - The resumed rail from layer 21 therefore probably started ~0.4 mm above the real top of the base (layers 19-20,
   Z 3.9-4.1, may never have printed).
+- Track record so far: the rail, resumed about 27 min after it froze, **did not survive** (it also likely started 0.4 mm
+  high and was on the old 200 °C / full-fan profile, so the cause is unclear). The pan, resumed about 3 min after its
+  jam, came out fine. Two cases are not enough to say how long a stopped print can wait.
 - 12/10, 02_pan_r resumed from layer 21: the printer ended at 25%; the rule gives 25.66% for that file. The safety
   net used to call a print finished only at 97%, so it logged the finished resume as stopped. It now works out each
   file's own end percent (`end_pct` in `jobs.py`).
