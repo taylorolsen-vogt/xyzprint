@@ -34,6 +34,7 @@ CANCELLED = (9512, 9602)
 IDLE = 9511
 DONE_PCT = 97
 NO_PORT = "no answer"   # recorded when the printer's USB port isn't there at all
+IDLE_WAIT_S = 60    # an unexplained end: a finished print goes from idle to 9509 "finished", a power cycle doesn't
 BLIND_S = 600       # silent longer than this before the end: we can't tell how the print ended
 
 
@@ -217,6 +218,9 @@ class Watch:
         self.silent_alerted = None  # when we last told the user the printer isn't answering
         self.port_gone_since = None # when the printer's USB port disappeared (switched off or unplugged)
         self.eta = None             # when the printer last said it would be done (its own time left)
+        self.hot = False            # the print has had the heater on
+        self.heater_off = False     # ...and then switched it off itself, with no error: its last lines ran
+        self.idle_since, self.idle_after = None, (None, False)
         self.last_seen = None       # the last status or silence we recorded, answered or not
         self.errors_at_start = job.info.get("error_before") if job else None
         self.position = None        # {layer, z, pct}
@@ -264,6 +268,14 @@ class Watch:
         self.silent_since = None
         if st.get("state_code") in PRINTING:
             self.port_gone_since = None
+            # the end G-code starts with M104 S0. Every finished print in the logs shows it (12/10-12/12); a jam also
+            # cuts the heater, but with an error. The percent can't be used alone: it moves in steps of about 27 KB
+            # of G-code, so a small print jumps 0, 36, 73 and ends without showing 97.
+            target = st.get("nozzle_target_c")
+            if target:
+                self.hot, self.heater_off = True, False
+            elif target == 0 and self.hot and (st.get("error") or "0") in ("0", self.errors_at_start):
+                self.heater_off = True
             if st.get("remaining_min") and st.get("progress_pct"):
                 self.eta = at + 60 * st["remaining_min"]
         return was_silent
@@ -390,15 +402,23 @@ class Watch:
             if self.seen_printing and (code in ENDED + CANCELLED or code == IDLE):
                 if self.user_cancelled and code in CANCELLED + (IDLE,):
                     return self._end("cancelled")
-                if (self.last_pct or 0) >= self._done_pct() and code != 9602:
+                if ((self.last_pct or 0) >= self._done_pct() or self.heater_off) and code != 9602:
+                    return self._end("finished")
+                if code == 9509 and self.idle_since is not None:
                     return self._end("finished")
                 if blind and code not in CANCELLED and self._ran_to_the_end(code, t):
                     return self._end("finished", "The Mac couldn't see the printer at the end (USB silent %d min), but "
                                      "the printer had the time it needed" % ((t - was_silent) // 60), at=self.eta)
+                if code == IDLE:
+                    if self.idle_since is None:
+                        self.idle_since, self.idle_after = t, (was_silent, blind)
+                    if t - self.idle_since < IDLE_WAIT_S:
+                        return None
+                    was_silent, blind = self.idle_after     # the silence before it came back idle, not since
                 if blind:
                     # we didn't see how it ended: it may have finished, or been cancelled or switched off
                     return self._end("unseen", "The print ended while the printer wasn't answering over USB "
-                                     "(silent %d min)" % ((t - was_silent) // 60),
+                                     "(silent %d min)" % (((self.idle_since or t) - was_silent) // 60),
                                      "Check the part. If it's complete, press ✓ on it in Up next.")
                 if code == IDLE and was_silent:
                     why = "The printer was switched off or restarted during the print"

@@ -42,7 +42,15 @@ ending with `$`. Idle is state 9511.
 - 12/12: installed on ours (1.2.6 -> 3.2.7) with `python3 -m xyzprint firmware` and the image cut out of the updater.
   Sending took about 35 s, then the printer restarted by itself. It answered once, went quiet over USB for over a minute,
   and was steady about 2.5 minutes after the restart. Serial number unchanged, idle, no error, and the "filament left"
-  now reads 1100 m although the chip says 0. Not printed with yet.
+  now reads 1100 m although the chip says 0.
+- 12/12: first print on 3.2.7 (calibration/test_F.stl, our usual .3w): accepted, heated and ran to the end.
+
+## How a print ends
+- In every finished print logged (12/10-12/12, both firmwares) the status goes: 9505 "printing" with the nozzle target at
+  0 and no error (the end G-code's `M104 S0`), about 10-20 s of silence, 9511 idle. After the 12/12 print it was at 9509
+  "bed not cleared" when checked a few minutes later. A jam also drops the target to 0, but with an error number.
+- The percent moves in steps of about 27 KB of G-code: 1% on a 2.7 MB part, but 0, 36, 73 on a 74 KB one, which then ends
+  without ever showing 97. So the safety net goes by the heater, not only by the percent.
 
 ## Print time
 - 12/10, 04_rail_right with the 210 °C / gentle-fan profile: PrusaSlicer said 51 min 56 s; upload to "finished" took

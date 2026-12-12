@@ -122,9 +122,36 @@ class Safety(unittest.TestCase):
         self.feed(w, 9505, 30)
         self.clock.t += 60
         w.update(None)
-        end = self.feed(w, 9511, None)
+        self.assertIsNone(self.feed(w, 9511, None))           # finished prints pass through idle too: wait a minute
+        end = self.feed(w, 9511, None, dt=61)
         self.assertEqual(end["kind"], "stopped")
-        self.assertIn("switched off", end["reason"])
+
+    def test_the_12_12_small_print(self):
+        """test_F: the percent went 0, 36, 73, then the heater off, two silent polls, idle. It had finished."""
+        w, _ = self.watch()
+        def st(code, pct, target, err="0"):
+            self.clock.t += 5
+            return w.update({"state_code": code, "state": "x", "progress_pct": pct, "error": err,
+                             "nozzle_target_c": target})
+        for pct in (0, 36, 73):
+            self.assertIsNone(st(9505, pct, 210))
+        self.assertIsNone(st(9505, 73, 0))
+        w.update(None)
+        self.assertEqual(st(9511, 0, 0)["kind"], "finished")
+
+    def test_a_jam_cuts_the_heater_but_is_not_finished(self):
+        w, _ = self.watch()
+        for pct, target, err in ((0, 210, "0"), (76, 210, "0"), (76, 0, "1073742339")):
+            self.clock.t += 5
+            end = w.update({"state_code": 9505, "state": "x", "progress_pct": pct, "error": err,
+                            "nozzle_target_c": target})
+        self.assertEqual(end["kind"], "stopped")
+
+    def test_idle_then_bed_not_cleared_is_finished(self):
+        w, _ = self.watch()
+        self.feed(w, 9505, 36)
+        self.assertIsNone(self.feed(w, 9511, 0))
+        self.assertEqual(self.feed(w, 9509, 0)["kind"], "finished")
 
     def test_usb_silence_alerts_once_then_every_30_min(self):
         # 12/11: the printer stopped answering over USB mid-print and the old watcher pinged every 2 minutes
@@ -182,7 +209,8 @@ class Safety(unittest.TestCase):
         rows = [(self.T0 + i * 300, self.SILENT) for i in range(1, 24)]
         w = self.quiet_print([(self.T0, self.GOING)] + rows + [(self.T0 + 2 * h, self.GONE)])
         self.clock.t = self.T0 + 22 * h
-        self.assertEqual(self.feed(w, 9511, 0)["kind"], "unseen")
+        self.assertIsNone(self.feed(w, 9511, 0))
+        self.assertEqual(self.feed(w, 9511, 0, dt=61)["kind"], "unseen")
 
     def test_app_closed_during_the_print(self):
         h = 3600
@@ -191,7 +219,10 @@ class Safety(unittest.TestCase):
         self.assertEqual(self.feed(w, 9509, 100)["kind"], "finished")    # the printer still says finished
         w = self.quiet_print([(self.T0, self.GOING)])
         self.clock.t = self.T0 + 22 * h
-        self.assertEqual(self.feed(w, 9511, 0)["kind"], "unseen")        # idle: no telling when it went off
+        self.assertIsNone(self.feed(w, 9511, 0))
+        end = self.feed(w, 9511, 0, dt=61)
+        self.assertEqual(end["kind"], "unseen")                          # idle: no telling when it went off
+        self.assertIn("silent 1320 min", end["reason"])
         w = self.quiet_print([(self.T0, self.GOING)])
         self.clock.t = self.T0 + 22 * h
         self.assertEqual(self.feed(w, 9602, 0)["kind"], "unseen")        # cancelled is never finished
@@ -254,7 +285,8 @@ class Safety(unittest.TestCase):
         w = jobs.Watch(jobs.Job.create("r.gcode", text, src, 8), now=self.clock)
         self.feed(w, 9505, 0)
         self.feed(w, 9505, 10)
-        end = self.feed(w, 9511, 0)
+        self.assertIsNone(self.feed(w, 9511, 0))
+        end = self.feed(w, 9511, 0, dt=61)
         self.assertEqual(end["kind"], "stopped")
 
     def test_resume_heats_to_the_files_temperature(self):
