@@ -9,13 +9,16 @@
   python3 -m xyzprint resume-from FILE.gcode (--layer N | --z MM) [-o OUT.gcode]
                                               finish a stopped print: G-code from that layer on
   python3 -m xyzprint cancel | pause | resume | home | load | unload | cleared
+  python3 -m xyzprint firmware FILE.bin       install an XYZ firmware file (see docs/hardware-notes.md first)
   python3 -m xyzprint ui                      the browser app (http://127.0.0.1:8772)
   python3 -m xyzprint ports                   list USB serial ports
 """
 import argparse
 import json
 import os
+import socket
 import sys
+import time
 
 from . import threew
 from .printer import Printer, find_ports, PrinterError
@@ -46,6 +49,40 @@ def to_3w(path, brim=0.0, supports=False, log=print):
     raise SystemExit("unknown file type: " + path)
 
 
+def app_running(port=8772):
+    with socket.socket() as s:
+        s.settimeout(1)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+def firmware(path, port=None):
+    """Install a firmware file, wait for the printer to restart, and say which version it runs now."""
+    if app_running():       # the app reads the status every few seconds, which would land in the middle of the file
+        raise PrinterError("quit the xyzprint app first: it talks to the printer too")
+    data = open(path, "rb").read()
+    with Printer(port, log=print) as p:
+        before = p.query()
+        print("printer %s, firmware %s; installing %s" % (before.get("model"), before.get("firmware"),
+                                                          data[:16].decode("ascii", "replace")))
+        print("DO NOT SWITCH THE PRINTER OFF OR UNPLUG IT.")
+        p.update_firmware(data, progress=lambda f: print("\rsending %3d%%" % (f * 100), end="", flush=True))
+    print("\nsent; waiting for the printer to restart (up to 10 minutes)")
+    time.sleep(20)
+    end = time.time() + 600
+    while time.time() < end:
+        try:
+            with Printer(port) as p:
+                s = p.query()
+            if s.get("firmware") and s["firmware"] != before.get("firmware"):
+                print("done: firmware %s, serial %s" % (s["firmware"], "unchanged" if s.get("serial") ==
+                                                        before.get("serial") else "CHANGED: " + str(s.get("serial"))))
+                return
+        except (PrinterError, OSError):
+            pass
+        time.sleep(5)
+    raise PrinterError("the printer has not come back with a new version yet: leave it on and check `status`")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="xyzprint", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", help="USB serial port (default: first /dev/cu.usbmodem*)")
@@ -69,6 +106,7 @@ def main(argv=None):
     r.add_argument("-o", "--output")
     for name in ("cancel", "pause", "resume", "home", "load", "unload", "cleared"):
         sub.add_parser(name)
+    sub.add_parser("firmware").add_argument("file")
     u = sub.add_parser("ui")
     u.add_argument("--folder", default=None, help="folder of models to list (default: config.json 'folder', "
                    "$XYZPRINT_FOLDER, or ~/xyzprint/models)")
@@ -95,6 +133,8 @@ def main(argv=None):
             out = a.output or "%s.from-layer-%d.gcode" % (os.path.splitext(a.file)[0], info["layer"])
             open(out, "w").write(text)
             print(out, json.dumps(info))
+        elif a.cmd == "firmware":
+            firmware(a.file, a.port)
         elif a.cmd == "ui":
             from .web import serve
             serve(a.folder or default_folder(), a.port_number, a.port)

@@ -267,6 +267,35 @@ class Printer:
         self._write("XYZv3/uploadDidFinish")
         self._expect_ok(10)
 
+    def update_firmware(self, data, progress=None):
+        """Install an XYZ firmware file (16-byte label like dv1MW0C000+3.2.7, then the encrypted image), the way XYZ's
+        own one-click updater for the mini w+ does: the same numbered blocks as a print. Refuses a file made for
+        another model, and a printer that isn't idle. A failed block stops it: nothing is retried."""
+        label = data[:16].decode("ascii", "replace")
+        model = label.split("+")[0]
+        st = self.query()
+        if "+" not in label or model != st.get("model"):
+            raise PrinterError("this firmware is for '%s', and the printer is '%s': not sent" % (label, st.get("model")))
+        if st.get("state_code") != 9511 or (st.get("error") or "0") != "0":
+            raise PrinterError("the printer must be idle with no error (it is '%s'): switch it off and on first"
+                               % st.get("state"))
+        block, body = 8192, data[16:]
+        n = (len(body) + block - 1) // block
+        self._drain()
+        self._write("XYZv3/firmware=temp.bin,%d\n" % len(body))
+        self._expect_ok(60)
+        for i in range(n):
+            chunk = body[i * block:(i + 1) * block]
+            self._write(struct.pack(">II", i, len(chunk)) + chunk + struct.pack(">I", 0))
+            try:
+                self._expect_ok(30)
+            except PrinterError as e:
+                raise PrinterError("stopped at block %d of %d: %s" % (i + 1, n, e))
+            if progress:
+                progress((i + 1) / n)
+        time.sleep(0.5)
+        self._write("XYZv3/uploadDidFinish")
+
     def cancel(self):
         return self.action("XYZv3/config=print[cancel]")
 

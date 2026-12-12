@@ -30,6 +30,20 @@ ending with `$`. Idle is state 9511.
   shows it. The chip still counts down, and at zero the printer refuses to start a print with "cartridge empty (0029)"
   (see Errors, 12/12): the app alerts that the print did not start.
 
+## Open filament firmware (no more chip counter)
+- XYZ released firmware 3.2.7 for the mini w+ that drops the cartridge chip check. Owners on SoliForum (topics 19482 and
+  19483) report printing with no tag at all. One says WiFi stopped working with it; USB is fine.
+- Two variants, told apart by `XYZv3/query=p`: `dv1MW0C000` (Qualcomm, ours) and `dv1MW0C010` (Telit). XYZ's site is
+  gone; the guide is at support.fabistron.com (`da Vinci mini w+(EN).pdf`) and links the updater for each variant.
+- The updater (a small .NET program) sends `XYZv3/firmware=<name>,<size>`, then the same 8 KB blocks as a print, then
+  `XYZv3/uploadDidFinish`. It skips the first 16 bytes of the image built into it (a label, `dv1MW0C000+x.x.x`).
+  `python3 -m xyzprint firmware FILE.bin` does the same; XYZ's "Downgrade to 1.2.7" updater works the same way.
+- The separate `3FM3W_00_FW_V3.2.7.bin` is not the same bytes: XYZ's note says to cut 32 bytes off it for the USB tool.
+- 12/12: installed on ours (1.2.6 -> 3.2.7) with `python3 -m xyzprint firmware` and the image cut out of the updater.
+  Sending took about 35 s, then the printer restarted by itself. It answered once, went quiet over USB for over a minute,
+  and was steady about 2.5 minutes after the restart. Serial number unchanged, idle, no error, and the "filament left"
+  now reads 1100 m although the chip says 0. Not printed with yet.
+
 ## Print time
 - 12/10, 04_rail_right with the 210 °C / gentle-fan profile: PrusaSlicer said 51 min 56 s; upload to "finished" took
   63 min 38 s (about 1.23x, including heating and the printer's own bed taps). Printed well.
