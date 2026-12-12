@@ -4,7 +4,8 @@ library.json (next to the package, not in git):
   done     {path: {"at": time, "how": "printed" | "marked", "job": jobs/ folder or null}}
   removed  [paths taken off the list]
 
-A model moves to history when the safety net sees its print finish (or when it's marked done by hand).
+A model moves to history when the safety net sees its print finish, or works out that it did when the printer went
+quiet before the end (see Watch._ran_to_the_end in jobs.py), or when it's marked done by hand.
 Deleting takes it off the list. Files in the user's print folder are never deleted (they are the user's own
 models, often in another project); imported copies (imports/, which xyzprint owns) go to the Trash.
 """

@@ -27,8 +27,8 @@ ending with `$`. Idle is state 9511.
   nozzle (the app's *Done*). If nothing is sent, the printer stops by itself after a few minutes.
 - Unloading works the same way with `unload:new` / `unload:cancel`.
 - Our cartridge is refilled by hand from other spools, so the chip's "filament left" means nothing: the app no longer
-  shows it. The chip still counts down, and at zero the printer stops with "cartridge empty (0029)": the safety net
-  treats that like any other stop.
+  shows it. The chip still counts down, and at zero the printer refuses to start a print with "cartridge empty (0029)"
+  (see Errors, 12/12): the app alerts that the print did not start.
 
 ## Print time
 - 12/10, 04_rail_right with the 210 °C / gentle-fan profile: PrusaSlicer said 51 min 56 s; upload to "finished" took
@@ -57,6 +57,11 @@ ending with `$`. Idle is state 9511.
 
 - 12/11, 06_middle_l at 14% (83 min in): the printer **stopped answering over USB** (port still listed, zero bytes
   back to `query=a`) while it kept printing from its own memory. The Mac was awake. Cause unknown.
+  The part finished. The port vanished at 18:29 (printer off); the printer's last time left pointed to 18:21. The app
+  now uses that: silent, but powered at least until its own finish time = finished, and the part moves to History.
+- 12/12, 07_middle_r: with the chip's count at 0.0 m the printer took the upload, then sat in 9500 "starting" with a cold
+  nozzle and `e:1073742343` (cartridge empty, 0029). It never started. The day before, 06_middle_l went on past a count
+  of 0.6 m at 14% and finished, so zero seems to block a *start*, not a print already going (one case).
 
 ## Resuming a stopped print
 - 12/10: the stuck rail was finished from layer 21 with `python3 -m xyzprint resume-from` (see `resume.py`): home X and

@@ -147,6 +147,8 @@ def run_job(kind, path, transform, brim, supports, port, resume=None):
             data = threew.encode(open(gcode, errors="replace").read())
             log("converted to .3w (%d KB)" % (len(data) // 1024))
         JOB["step"] = "uploading"
+        # an error showing before the upload is old; one that appears after it belongs to this print
+        error_before = (STATUS["printer"] or {}).get("error") or "0"
         with USB, Printer(port, log=log) as p:
             p.upload_and_print(data, progress=lambda f: JOB.update(pct=round(f * 100)))
         JOB["step"] = "sent: the printer is printing"
@@ -154,7 +156,7 @@ def run_job(kind, path, transform, brim, supports, port, resume=None):
         sent = open(gcode, errors="replace").read() if gcode else threew.decode(data)[0]
         r = resume or {}
         job = jobs.Job.create(os.path.basename(path), sent, r.get("source"), r.get("first_layer", 1), r.get("parent"),
-                              model=r.get("model", path))
+                              model=r.get("model", path), error_before=error_before)
         WATCH.start(job)
         log("black box: " + os.path.relpath(job.folder, os.path.dirname(HERE)))
     except Exception as e:  # noqa: BLE001  (shown in the app)
@@ -184,7 +186,7 @@ def poll(usb_port):
             try:
                 end = WATCH.update(st)
                 if end and end["kind"] == "finished":
-                    library.mark_done(end.get("model"), "printed", end.get("folder"))
+                    library.mark_done(end.get("model"), "printed", end.get("folder"), end["at"])
                 if end:
                     log("print %s%s" % (end["kind"], (": " + end["reason"]) if end.get("reason") else ""))
             except Exception:  # noqa: BLE001  (the watcher must never stop polling)

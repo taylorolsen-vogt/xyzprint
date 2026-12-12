@@ -33,6 +33,7 @@ ENDED = (9508, 9509, 9510)
 CANCELLED = (9512, 9602)
 IDLE = 9511
 DONE_PCT = 97
+NO_PORT = "no answer"   # recorded when the printer's USB port isn't there at all
 BLIND_S = 600       # silent longer than this before the end: we can't tell how the print ended
 
 
@@ -145,7 +146,8 @@ class Job:
         self.info = _read_json(os.path.join(folder, "job.json"))
 
     @classmethod
-    def create(cls, name, gcode_text, source_text=None, first_layer=1, parent=None, model=None):
+    def create(cls, name, gcode_text, source_text=None, first_layer=1, parent=None, model=None,
+               error_before=None):
         os.makedirs(JOBS, exist_ok=True)
         stem = re.sub(r"[^\w.-]+", "_", os.path.splitext(name)[0])[:60]
         folder = base = os.path.join(JOBS, time.strftime("%Y%m%d-%H%M%S-") + stem)
@@ -158,7 +160,7 @@ class Job:
         _write(os.path.join(folder, "source.gcode"), source_text or gcode_text)
         info = {"name": name, "started": time.strftime("%Y-%m-%d %H:%M:%S"), "first_layer": first_layer,
                 "layers": layer_table(gcode_text, first_layer), "parent": parent, "end": None,
-                "model": model, "end_pct": end_pct(gcode_text)}
+                "model": model, "end_pct": end_pct(gcode_text), "error_before": error_before}
         info["total_layers"] = len(layer_table(source_text or gcode_text))
         _write(os.path.join(folder, "job.json"), json.dumps(info, indent=1))
         _write(CURRENT, json.dumps({"folder": folder}))
@@ -213,7 +215,10 @@ class Watch:
         self.seen_printing = False
         self.silent_since = None
         self.silent_alerted = None  # when we last told the user the printer isn't answering
-        self.errors_at_start = None
+        self.port_gone_since = None # when the printer's USB port disappeared (switched off or unplugged)
+        self.eta = None             # when the printer last said it would be done (its own time left)
+        self.last_seen = None       # the last status or silence we recorded, answered or not
+        self.errors_at_start = job.info.get("error_before") if job else None
         self.position = None        # {layer, z, pct}
         if job:
             self._restore(job)
@@ -226,6 +231,11 @@ class Watch:
         except (OSError, ValueError):
             return
         for r in rows:
+            try:
+                at = time.mktime(time.strptime(r["t"], "%Y-%m-%d %H:%M:%S"))
+            except (KeyError, ValueError):
+                at = self.now()
+            self._track(r, at)
             if r.get("state_code") in PRINTING:
                 self.seen_printing = True
                 if r.get("progress_pct") is not None and (self.last_pct is None or r["progress_pct"] > self.last_pct):
@@ -234,8 +244,37 @@ class Watch:
                 self.errors_at_start = r.get("error") or "0"
         if self.last_pct is not None:
             self.position = layer_at(job.info["layers"], self.last_pct + 0.99) or self.position
-        if rows and rows[-1].get("error_msg"):
-            self.silent_since = self.now()
+
+    def _track(self, st, at):
+        """Keep the times that let us judge an end we didn't see: how long the printer has been silent (counted from
+        the black box after a restart, not from the restart), when its port vanished, and its own finish time.
+        Returns when the silence before this status began (None if there wasn't any)."""
+        if self.last_seen is not None and at - self.last_seen > BLIND_S:
+            # nobody was watching (app closed, Mac asleep): it may have been switched off any time since
+            self.silent_since = self.silent_since or self.last_seen
+            self.port_gone_since = self.port_gone_since or self.last_seen
+        self.last_seen = at
+        was_silent = self.silent_since
+        if st is None or st.get("error_msg"):
+            self.silent_since = self.silent_since or at
+            msg = (st or {}).get("error_msg", NO_PORT)
+            if self.port_gone_since is None and (msg == NO_PORT or "not configured" in msg):
+                self.port_gone_since = at
+            return was_silent
+        self.silent_since = None
+        if st.get("state_code") in PRINTING:
+            self.port_gone_since = None
+            if st.get("remaining_min") and st.get("progress_pct"):
+                self.eta = at + 60 * st["remaining_min"]
+        return was_silent
+
+    def _ran_to_the_end(self, code, t):
+        """The print ended while we couldn't see it. Did the printer have the time it said it needed? It can only have
+        been cut short by switching it off (it comes back idle) after its port vanished."""
+        if self.eta is None:
+            return False
+        powered_until = self.port_gone_since if code == IDLE and self.port_gone_since else t
+        return powered_until >= self.eta
 
     def start(self, job):
         with self.lock:
@@ -265,10 +304,10 @@ class Watch:
         # (12/10: the rail resume ended showing 13% for a file that ends at 15.5%; the pan resume 25% for 25.7%)
         return min(DONE_PCT, job.info["end_pct"] - 3)
 
-    def _end(self, kind, reason=None, advice=None):
+    def _end(self, kind, reason=None, advice=None, at=None):
         job = self.job
         pos = self.position or (job.info["layers"][0] if job.info["layers"] else None)
-        end = {"kind": kind, "at": time.strftime("%Y-%m-%d %H:%M:%S"), "reason": reason, "advice": advice,
+        end = {"kind": kind, "at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(at)), "reason": reason, "advice": advice,
                "pct": self.last_pct, "model": job.info.get("model"), "folder": job.folder}
         if kind == "stopped" and pos:
             end.update(layer=pos["layer"], z=pos["z"])
@@ -283,7 +322,9 @@ class Watch:
             where = (" at layer %d of %d (%.1f mm)" % (pos["layer"], job.info["total_layers"], pos["z"])) if pos else ""
             alert("Print stopped: " + job.info["name"], "%s%s. %s" % (reason, where, advice or ""))
         elif kind == "finished":
-            alert("Print finished", job.info["name"])
+            alert("Print finished", job.info["name"] + (": " + reason if reason else ""))
+        elif kind == "not started":
+            alert("PRINT DID NOT START: " + job.info["name"], "%s. %s" % (reason, advice or ""))
         elif kind == "unseen":
             alert("Print ended: check it", "%s: %s. %s" % (job.info["name"], reason, advice))
         return end
@@ -295,9 +336,9 @@ class Watch:
             if job is None:
                 return None
             t = self.now()
+            was_silent = self._track(st, t)
             if st is None or st.get("error_msg"):
-                job.record({"error_msg": (st or {}).get("error_msg", "no answer")})
-                self.silent_since = self.silent_since or t
+                job.record({"error_msg": (st or {}).get("error_msg", NO_PORT)})
                 # tell once after 2 minutes, then remind every 30 (not every 2: a long print could ping all night)
                 if t - self.silent_since > 120 and (self.silent_alerted is None or t - self.silent_alerted > 1800):
                     first = self.silent_alerted is None
@@ -307,7 +348,6 @@ class Watch:
                           "carry on. DON'T switch the printer off: that ends the print."
                           % (job.info["name"], (t - self.silent_since) // 60))
                 return None
-            was_silent, self.silent_since = self.silent_since, None
             if self.silent_alerted is not None:
                 self.silent_alerted = None
                 alert("Printer answering again", "%s: the Mac can see the printer again (it was silent %d min)."
@@ -325,6 +365,8 @@ class Watch:
             if err not in ("0", self.errors_at_start) or code in FATAL:
                 from .printer import describe_errors, error_advice
                 reason = "; ".join(describe_errors(err)) or st.get("state", "fatal error")
+                if not self.seen_printing:      # nothing on the bed: no layer to resume from
+                    return self._end("not started", "Printer error: " + reason, error_advice(err))
                 return self._end("stopped", "Printer error: " + reason, error_advice(err))
 
             # progress: keep the last good position (ignore the jump to 100 a stuck printer makes before it ends)
@@ -341,12 +383,18 @@ class Watch:
                                      "%d minutes" % (pct, (t - self.last_change) // 60),
                                      "Switch the printer off and on, then resume from the saved layer.")
 
+            if code == IDLE and not self.seen_printing and t - self.started_at > 120:
+                return self._end("not started", "The printer went back to idle without printing", "Send it again.")
+
             # the job ended
             if self.seen_printing and (code in ENDED + CANCELLED or code == IDLE):
                 if self.user_cancelled and code in CANCELLED + (IDLE,):
                     return self._end("cancelled")
                 if (self.last_pct or 0) >= self._done_pct() and code != 9602:
                     return self._end("finished")
+                if blind and code not in CANCELLED and self._ran_to_the_end(code, t):
+                    return self._end("finished", "The Mac couldn't see the printer at the end (USB silent %d min), but "
+                                     "the printer had the time it needed" % ((t - was_silent) // 60), at=self.eta)
                 if blind:
                     # we didn't see how it ended: it may have finished, or been cancelled or switched off
                     return self._end("unseen", "The print ended while the printer wasn't answering over USB "

@@ -62,7 +62,8 @@ python3 -m unittest discover -s tests -v         # tests (include a fake printer
 ## Up next and history
 
 The left panel lists **Up next**: the models still to print. When the safety net sees a print finish, that model
-moves to **History** (newest first, with the date). Hover a row: ✓ moves it to History by hand (for something
+moves to **History** (newest first, with the date). If the printer stops answering over USB before the end, the app
+goes by the printer's own time left: if it stayed on at least that long, the print counts as finished. Hover a row: ✓ moves it to History by hand (for something
 printed some other way), ↺ puts a History entry back in Up next, ✕ deletes it from the list. Deleting never touches
 the model files in your print folder; imported copies (`~/xyzprint/imports`) go to the Trash. The lists are kept in
 `~/xyzprint/library.json`.

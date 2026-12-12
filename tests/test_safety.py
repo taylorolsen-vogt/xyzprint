@@ -1,9 +1,11 @@
 """Tests for the safety net: layer table, the watcher (replaying the 12/10 freeze), resume files, error words.
 Run: python3 -m unittest discover -s tests -v   (from ~/xyzprint)
 """
+import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -149,6 +151,64 @@ class Safety(unittest.TestCase):
         self.assertEqual(end["kind"], "unseen")
         self.assertIsNone(jobs.stopped_job())      # no Resume banner at a layer we know is out of date
         self.assertEqual(self.alerts[-1][0], "Print ended: check it")
+
+    def quiet_print(self, rows):
+        """A watcher started over a black box with these rows: [(clock time, status)], as after an app restart."""
+        job = jobs.Job.create("m.stl", part(), model="/models/m.stl", error_before="0")
+        with open(os.path.join(job.folder, "status.jsonl"), "w") as f:
+            for t, st in rows:
+                f.write(json.dumps(dict(st, t=time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t)))) + "\n")
+        return jobs.Watch(jobs.Job(job.folder), now=self.clock)
+
+    T0 = 1.8e9
+    GOING = {"state_code": 9505, "progress_pct": 14, "remaining_min": 471, "error": "0"}
+    SILENT = {"error_msg": "no status from the printer on /dev/cu.usbmodem101"}
+    GONE = {"error_msg": "no answer"}
+
+    def test_the_12_11_print_that_finished_unseen(self):
+        """USB silent at 14%, printer switched off after it had finished, Mac restarted, printer back on idle."""
+        h = 3600
+        silent = [(self.T0 + 8 + i * 300, self.SILENT) for i in range(96)]           # 7.9 h, past the 471 min
+        w = self.quiet_print([(self.T0, self.GOING)] + silent + [(self.T0 + 8 * h, self.GONE)])
+        self.clock.t = self.T0 + 22 * h
+        end = self.feed(w, 9511, 0)
+        self.assertEqual(end["kind"], "finished")             # so it moves to History
+        self.assertEqual(end["model"], "/models/m.stl")
+        self.assertEqual(end["at"], time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.T0 + 471 * 60)))
+        self.assertIsNone(jobs.stopped_job())
+
+    def test_switched_off_before_it_could_finish_is_not_finished(self):
+        h = 3600
+        rows = [(self.T0 + i * 300, self.SILENT) for i in range(1, 24)]
+        w = self.quiet_print([(self.T0, self.GOING)] + rows + [(self.T0 + 2 * h, self.GONE)])
+        self.clock.t = self.T0 + 22 * h
+        self.assertEqual(self.feed(w, 9511, 0)["kind"], "unseen")
+
+    def test_app_closed_during_the_print(self):
+        h = 3600
+        w = self.quiet_print([(self.T0, self.GOING)])
+        self.clock.t = self.T0 + 22 * h
+        self.assertEqual(self.feed(w, 9509, 100)["kind"], "finished")    # the printer still says finished
+        w = self.quiet_print([(self.T0, self.GOING)])
+        self.clock.t = self.T0 + 22 * h
+        self.assertEqual(self.feed(w, 9511, 0)["kind"], "unseen")        # idle: no telling when it went off
+        w = self.quiet_print([(self.T0, self.GOING)])
+        self.clock.t = self.T0 + 22 * h
+        self.assertEqual(self.feed(w, 9602, 0)["kind"], "unseen")        # cancelled is never finished
+
+    def test_print_refused_at_the_start(self):
+        # 12/12: the chip's count was at zero, and the printer sat in "starting" with the error from the first status
+        job = jobs.Job.create("m.stl", part(), model="/models/m.stl", error_before="0")
+        w = jobs.Watch(job, now=self.clock)
+        end = self.feed(w, 9500, 0, err="1073742343")
+        self.assertEqual(end["kind"], "not started")
+        self.assertIn("DID NOT START", self.alerts[0][0])
+        self.assertIsNone(jobs.stopped_job())                 # nothing on the bed to resume
+
+    def test_back_to_idle_without_printing(self):
+        w, _ = self.watch()
+        self.assertIsNone(self.feed(w, 9511, 0))              # just uploaded: give it a moment
+        self.assertEqual(self.feed(w, 9511, 0, dt=200)["kind"], "not started")
 
     def test_server_restart_mid_print_keeps_the_job(self):
         w, job = self.watch()
