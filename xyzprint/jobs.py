@@ -373,6 +373,20 @@ class Watch:
             if code in PRINTING:
                 self.seen_printing = True
 
+            # progress first, also when this status carries an error: after a blind spell (USB unplugged) it is the only
+            # one that says how far the print got. 12/12: a jam at 62% was saved as layer 18 (3.7 mm) from the last
+            # reading before the cable came out, on a part 51 mm tall; resuming there would have crashed the nozzle.
+            # (Ignore the jump to 100 a stuck printer makes before it ends.)
+            moved = False
+            if code in PRINTING and pct is not None and (
+                    self.last_pct is None or (pct > self.last_pct and not (pct == 100 and self.last_pct < 95))):
+                moved = True
+                self.last_change = t
+                self.last_pct = pct
+                # the percent is a whole number (74 means 74.0-74.99): take the latest layer it could be on,
+                # since resuming one layer high (a 0.2 mm gap) is safer than one low (nozzle into plastic)
+                self.position = layer_at(job.info["layers"], pct + 0.99) or self.position
+
             # an error the printer reports, or a fatal state: stopped
             if err not in ("0", self.errors_at_start) or code in FATAL:
                 from .printer import describe_errors, error_advice
@@ -381,16 +395,8 @@ class Watch:
                     return self._end("not started", "Printer error: " + reason, error_advice(err))
                 return self._end("stopped", "Printer error: " + reason, error_advice(err))
 
-            # progress: keep the last good position (ignore the jump to 100 a stuck printer makes before it ends)
             if code in PRINTING and pct is not None:
-                if self.last_pct is None or (pct > self.last_pct and not (pct == 100 and self.last_pct < 95)):
-                    if pct != self.last_pct:
-                        self.last_change = t
-                    self.last_pct = pct
-                    # the percent is a whole number (74 means 74.0-74.99): take the latest layer it could be on,
-                    # since resuming one layer high (a 0.2 mm gap) is safer than one low (nozzle into plastic)
-                    self.position = layer_at(job.info["layers"], pct + 0.99) or self.position
-                elif pct == self.last_pct and t - self.last_change > self._stall_limit_s():
+                if not moved and pct == self.last_pct and t - self.last_change > self._stall_limit_s():
                     return self._end("stopped", "Stalled: the printer says printing but has been stuck at %d%% for "
                                      "%d minutes" % (pct, (t - self.last_change) // 60),
                                      "Switch the printer off and on, then resume from the saved layer.")

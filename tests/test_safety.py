@@ -147,6 +147,18 @@ class Safety(unittest.TestCase):
                             "nozzle_target_c": target})
         self.assertEqual(end["kind"], "stopped")
 
+    def test_the_12_12_jam_while_unplugged(self):
+        """USB unplugged at 30%, jam at 62%, plugged back in: the resume layer comes from the jam's own percent."""
+        for restart in (False, True):       # the app left open, or closed and opened again
+            w, job = self.watch()
+            for pct in (0, 20, 30):
+                self.assertIsNone(self.feed(w, 9505, pct))
+            self.clock.t += 3 * 3600
+            if restart:
+                w = jobs.Watch(jobs.Job(job.folder), now=self.clock)
+            end = self.feed(w, 9505, 62, err="1073742339")
+            self.assertEqual((end["kind"], end["pct"], end["layer"]), ("stopped", 62, 7))
+
     def test_idle_then_bed_not_cleared_is_finished(self):
         w, _ = self.watch()
         self.feed(w, 9505, 36)

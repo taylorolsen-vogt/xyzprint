@@ -84,6 +84,11 @@ ending with `$`. Idle is state 9511.
 - 12/12, 07_middle_r: with the chip's count at 0.0 m the printer took the upload, then sat in 9500 "starting" with a cold
   nozzle and `e:1073742343` (cartridge empty, 0029). It never started. The day before, 06_middle_l went on past a count
   of 0.6 m at 14% and finished, so zero seems to block a *start*, not a print already going (one case).
+- 12/12, 07_middle_r at 62% (about 51 mm up): **filament jam** again (`0x0203`) at a hand filament swap, with the USB cable
+  unplugged since 30%. Both jams so far came at a hand swap. The app saved the resume layer from its last reading before
+  the cable came out (layer 18, 3.7 mm) instead of the percent in the jam's own status (layer 262, 52.5 mm). Fixed.
+- Resumes have only been tried on parts about 4 mm tall. On a tall part the nozzle still goes down to the bed to home,
+  beside the part: check that the print head clears it first.
 
 ## Resuming a stopped print
 - 12/10: the stuck rail was finished from layer 21 with `python3 -m xyzprint resume-from` (see `resume.py`): home X and
